@@ -421,6 +421,50 @@ void main() {
       (await db.fsEntityUserAccessRef(entityId, userId2).get(firestore)).isRead,
       isTrue,
     );
+
+    // A link invite with a role: merged as the email invites (the user keeps
+    // its read access, gets admin and the role).
+    inviteId = await db.createInviteEntity(
+      userId: userId,
+      entityId: entityId,
+      userAccess: TkCmsCvUserAccess()
+        ..admin.v = true
+        ..role.v = 'slug'
+        ..fixAccess(),
+      entity: entity,
+    );
+    await db.acceptInviteEntity(
+      userId: userId2,
+      inviteId: inviteId,
+      entityId: entityId,
+    );
+    var access = await db
+        .fsEntityUserAccessRef(entityId, userId2)
+        .get(firestore);
+    expect(access.isAdmin, isTrue);
+    expect(access.isRead, isTrue);
+    expect(access.roles, ['slug']);
+  });
+
+  test('mergeAccessFrom', () {
+    var access = TkCmsCvUserAccess()
+      ..write.v = true
+      ..role.v = 'a,b'
+      ..fixAccess();
+    access.mergeAccessFrom(
+      TkCmsCvUserAccess()
+        ..read.v = true
+        ..role.v = 'b,c'
+        ..fixAccess(),
+    );
+    expect(access.isWrite, isTrue);
+    expect(access.isRead, isTrue);
+    expect(access.isAdmin, isFalse);
+    expect(access.role.v, 'a,b,c');
+    // Nothing on either side: no role.
+    var none = TkCmsCvUserAccess()..mergeAccessFrom(TkCmsCvUserAccess());
+    expect(none.role.v, isNull);
+    expect(none.isRead, isFalse);
   });
   test('purge old invites', () async {
     var now = Timestamp.now();
@@ -760,6 +804,51 @@ void main() {
       expect(access.isAdmin, isTrue);
       expect(access.isWrite, isTrue);
       expect(access.isRead, isTrue);
+    });
+
+    test('accept merges the roles', () async {
+      // A role held already (an app role), kept.
+      await db.joinEntity(
+        entityId: entityId,
+        userId: 'user2',
+        userAccess: TkCmsFsUserAccess()
+          ..read.v = true
+          ..role.v = 'slug'
+          ..fixAccess(),
+      );
+      // A super admin invite: the role comes with the rights.
+      var inviteId = await invite(
+        invitedEmail,
+        userAccess: TkCmsCvUserAccess()..grantSuperAdminAccess(),
+        skipAccessCheck: true,
+      );
+      await db.acceptEmailInviteEntity(
+        userId: 'user2',
+        email: invitedEmail,
+        inviteId: inviteId,
+      );
+      var access = await db
+          .fsEntityUserAccessRef(entityId, 'user2')
+          .get(firestore);
+      expect(access.isAdmin, isTrue);
+      expect(access.hasSuperAdminRole, isTrue);
+      expect(access.roles, ['slug', roleSuperAdmin]);
+      // The user side too.
+      var userSide = await db
+          .fsUserEntityAccessRef('user2', entityId)
+          .get(firestore);
+      expect(userSide.roles, ['slug', roleSuperAdmin]);
+
+      // A smaller invite later loses nothing.
+      inviteId = await invite(invitedEmail);
+      await db.acceptEmailInviteEntity(
+        userId: 'user2',
+        email: invitedEmail,
+        inviteId: inviteId,
+      );
+      access = await db.fsEntityUserAccessRef(entityId, 'user2').get(firestore);
+      expect(access.isAdmin, isTrue);
+      expect(access.roles, ['slug', roleSuperAdmin]);
     });
 
     test('discard', () async {

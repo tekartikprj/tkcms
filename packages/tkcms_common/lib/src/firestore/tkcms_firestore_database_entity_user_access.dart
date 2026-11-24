@@ -474,12 +474,8 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
         /// Get the access
         var entityUserAccessRef = _entityUserAccessDoc(entityId, userId);
         entityUserAccess = await txn.refGet(entityUserAccessRef);
-        entityUserAccess.admin.v =
-            inviteUserAccess.isAdmin || entityUserAccess.isAdmin;
-        entityUserAccess.write.v =
-            inviteUserAccess.isWrite || entityUserAccess.isWrite;
-        entityUserAccess.read.v =
-            inviteUserAccess.isRead || entityUserAccess.isRead;
+        // Its rights and roles added, none lost.
+        entityUserAccess.mergeAccessFrom(inviteUserAccess);
       } else {
         entityUserAccess = TkCmsFsUserAccess()
           ..copyAccessFrom(inviteUserAccess);
@@ -637,7 +633,8 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   /// [email] is the verified email of the accepting user (the caller, the
   /// server, is responsible for the verification), it must match the invite
   /// email. The granted access is merged into the existing access of the
-  /// user, if any (read, write and admin are or-ed). The invite is kept with
+  /// user, if any (read, write and admin are or-ed, the roles of both kept,
+  /// see `mergeAccessFrom`). The invite is kept with
   /// the status [tkCmsEmailInviteStatusAccepted] until the cron sweeps it.
   Future<void> acceptEmailInviteEntity({
     required String userId,
@@ -657,12 +654,8 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
       var entityUserAccess = await txn.refGet(
         _entityUserAccessDoc(entityId, userId),
       );
-      entityUserAccess.admin.v =
-          inviteUserAccess.isAdmin || entityUserAccess.isAdmin;
-      entityUserAccess.write.v =
-          inviteUserAccess.isWrite || entityUserAccess.isWrite;
-      entityUserAccess.read.v =
-          inviteUserAccess.isRead || entityUserAccess.isRead;
+      // Its rights and roles added, none lost.
+      entityUserAccess.mergeAccessFrom(inviteUserAccess);
       entityUserAccess.inviteId.v = inviteId;
       txnSetEntityUserAccess(txn, entityId, userId, entityUserAccess);
 

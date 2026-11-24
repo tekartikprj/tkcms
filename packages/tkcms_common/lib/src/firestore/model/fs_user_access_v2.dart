@@ -366,6 +366,27 @@ extension TkCmsCvUserAccessCommonExt on TkCmsCvUserAccessCommon {
     fixAccess();
   }
 
+  /// Merges [other] in, never losing anything: read, write and admin or-ed,
+  /// the roles of both kept (this one's first), as an accepted invite does.
+  void mergeAccessFrom(TkCmsCvUserAccessCommon other) {
+    admin.v = isAdmin || other.isAdmin;
+    write.v = isWrite || other.isWrite;
+    read.v = isRead || other.isRead;
+    var mergedRoles = <String>[];
+    for (var role in [...roles, ...other.roles]) {
+      if (role.isNotEmpty && !mergedRoles.contains(role)) {
+        mergedRoles.add(role);
+      }
+    }
+    if (mergedRoles.isEmpty) {
+      // Absent, not null (as an access never given a role).
+      role.clear();
+    } else {
+      role.v = mergedRoles.join(',');
+    }
+    fixAccess();
+  }
+
   /// Grant admin access.
   void grantAdminAccess() {
     admin.v = true;
