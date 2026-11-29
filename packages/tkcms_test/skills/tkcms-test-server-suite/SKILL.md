@@ -9,7 +9,9 @@ description: >-
   checks,
   TkCmsTestServerApp, ApiTestQuery (doThrowNoRetry, doThrowBefore),
   ApiTestResult, commandTest, initTestApiBuilders and the
-  client/serverTestServerSecuredOptions.
+  client/serverTestServerSecuredOptions; or when checking the declared
+  commands of a server or a handler (apiCommandDefsTests, ApiCommandDefSend,
+  the suite's command defs group).
 ---
 
 # The shared server test suite (tkcms_test)
@@ -53,7 +55,28 @@ server, a firebase emulator, a node deployment or a dart-runtime one.
   error naming it, never the registered commands and their options), and
   the retry contract over http and callable — a `noRetry` error must fail in
   under 3s, a plain failure must be retried for more than 2s and then
-  succeed.
+  succeed. The GET root info answers its `catalog` hash (a non empty
+  string), and the `command defs` group sends each base command declared by
+  `TkCmsServerAppV2.baseCommandDefs` (`echo`, `secured`, `timestamp`,
+  `info`, `cron`, `auth/me`, all public) with an empty `data`: none answers
+  `unimplemented`. A server deployed before the catalog fails the `catalog`
+  check until deployed again.
+* `apiCommandDefsTests(commandDefs:, send:, app:)` (exported by
+  `tkcms_test_server_runner.dart`) checks the declarations of any server or
+  handler (`ApiCommandDef`, see the `tkcms-common-api` skill): for each one,
+  `<name> is served` (sent with an empty `data` and the `app` of the
+  declaration, else `app`, as a user unless it is public: not
+  `unimplemented`, nor `unauthenticated` as a user) and, for a command that
+  is not public, `<name> refuses a call without a user` (`unauthenticated`
+  or `permission-denied`). `send` (an `ApiCommandDefSend`) sends the request
+  as a signed in user or without one and answers the error code, null for a
+  result; through the callable, the only transport carrying a user.
+  `commandDefs` is called while declaring (one test per command): build the
+  server before the tests, at the top of `main`. A failure names the
+  declaration: correct it to what the handler does, never the test (a
+  behavior that looks like a bug is reported, not hidden). It cannot catch a
+  command declared `user` that only an app admin may call (both answers
+  pass): a subclass changing a check declares the command again.
 * Build the context with `TestApiContext(apiService:, credentials:,
   firebaseAuth:)`. `apiService` is required; `credentials` and `firebaseAuth`
   are optional and the `callAuthMe` test simply prints "skipped" when either
@@ -250,5 +273,88 @@ Future<void> checkRetries(TestServerApiService apiService) async {
     ApiTestQuery()..doThrowBefore.v = until.toIso8601String(),
     preferHttp: true,
   );
+}
+```
+
+### The declared commands of an app server
+
+The server is built before the tests are declared (one test per declared
+command); `send` goes through the callable, signed in when `asUser`
+(`test/app_server_command_defs_test.dart`).
+
+```dart
+import 'package:tekartik_firebase_functions/ff_server.dart';
+import 'package:test/test.dart';
+import 'package:tkcms_common/tkcms_auth.dart';
+import 'package:tkcms_common/tkcms_common.dart';
+import 'package:tkcms_common/tkcms_firebase.dart';
+import 'package:tkcms_common/tkcms_flavor.dart';
+import 'package:tkcms_common/tkcms_server.dart';
+import 'package:tkcms_test/tkcms_test_server_runner.dart';
+
+Future<void> main() async {
+  var ffServicesContext = await initFirebaseServicesMemory();
+  var ffServerContext = await ffServicesContext.initServer();
+  var serverApp = TkAppCmsServerAppBase(
+    'my-app',
+    context: TkCmsServerAppContext(
+      firebaseContext: ffServerContext,
+      flavorContext: FlavorContext.test,
+    ),
+  );
+  serverApp.initFunctions();
+
+  late FfServer ffServer;
+  late TkCmsApiServiceBaseV2 apiService;
+  late FirebaseAuth auth;
+  setUpAll(() async {
+    ffServer = await ffServerContext.functions.serve();
+    var ffContext = firebaseFunctionsContextSimOrNull = await ffServicesContext
+        .init(
+          firebaseApp: ffServerContext.firebaseApp,
+          ffServer: ffServer,
+          serverApp: serverApp,
+        );
+    apiService = TkCmsApiServiceBaseV2(
+      apiVersion: apiVersion2,
+      callableApi: ffContext.functionsCall.callable(serverApp.callCommand),
+      httpClientFactory: httpClientFactoryMemory,
+      httpsApiUri: ffServer.uri.replace(path: serverApp.command),
+      app: 'my-app',
+    );
+    auth = ffContext.auth;
+  });
+  tearDownAll(() async {
+    await apiService.close();
+    await ffServer.close();
+    await ffServerContext.close();
+  });
+
+  Future<String?> send(ApiRequest request, {required bool asUser}) async {
+    if (asUser) {
+      await auth.signInAnonymously();
+    } else {
+      await auth.signOut();
+    }
+    try {
+      await apiService.callGetApiResult<ApiEmpty>(request);
+      return null;
+    } on ApiException catch (e) {
+      // A transport failure is not an answer of the server.
+      return e.error?.code.v ?? (throw e);
+    } finally {
+      if (asUser) {
+        await auth.signOut();
+      }
+    }
+  }
+
+  group('command defs', () {
+    apiCommandDefsTests(
+      commandDefs: () => serverApp.commandDefs,
+      send: send,
+      app: 'my-app',
+    );
+  });
 }
 ```

@@ -8,7 +8,11 @@ description: >-
   getTimestamp, getAuthMe, echo), TkCmsServerAppV2 / TkAppCmsServerAppBase with
   TkCmsServerAppContext and onCommand, FestenaoApiHandler.onCommandOrNull,
   ApiSecuredEncOptions, TkCmsApiSecuredOptions, TkCmsTimestampService, the
-  apiCommand* constants and the commandv2dev/callcommandv2dev function names.
+  apiCommand* constants and the commandv2dev/callcommandv2dev function names;
+  or when declaring the commands of a server or a handler for the api
+  explorer catalog (ApiCommandDef, ApiCommandAccess,
+  ApiCommandCatalogProvider, commandDefs, tkCmsApiCommandCatalog, catalogHash
+  in info).
 ---
 
 # The tkcms api, client and server (tkcms_common)
@@ -89,6 +93,35 @@ added in one place and reached over either transport.
   interface: `Future<ApiResult?> onCommandOrNull(ApiRequest)` returning `null`
   for a command it does not know, so the app writes
   `await handler.onCommandOrNull(request) ?? await super.onCommand(request)`.
+* A new command gets its declaration (what the api explorer lists): an
+  `ApiCommandDef(name:, description:, access:, readOnly:, newQuery:,
+  newResult:, app:, aliasOf:)`. `access` is an `ApiCommandAccess`: `public`
+  (anyone), `user` (a signed in user, their own data), `entity` (a right on
+  the entity named in the query, checked by the handler) or `appAdmin`;
+  `readOnly` is true only when the command changes nothing; `newQuery` /
+  `newResult` are the factories of its cv models (`MyQuery.new`, their json
+  schemas come from `tkCmsCvModelJsonSchema`); `app` limits it to the app of
+  an app scoped handler; `aliasOf` names the command a compat name aliases.
+  A handler declares its commands with `implements
+  ApiCommandCatalogProvider` (`List<ApiCommandDef> get commandDefs`), opt
+  in: `FestenaoApiHandler` is unchanged. A server overrides `commandDefs`
+  with `[...super.commandDefs, ...its own, ...its handlers' ones]`
+  (`TkCmsServerAppV2.baseCommandDefs` are the six base commands,
+  `TkAppCmsServerAppBase` adds the `app-user/*` ones), and declares again a
+  base command whose behavior it changes (an `onCronCommand` that writes:
+  `cron` with `readOnly: false`).
+* A declaration is the truth of the code: its access and `readOnly` are
+  what the handler checks and does, and a subclass that changes a check
+  declares the command again. Check them with tkcms_test's
+  `apiCommandDefsTests` (each declared command is served, each one that is
+  not public refuses a call without a user).
+* The catalog: `tkCmsApiCommandCatalog(server)` is `{"version": 1,
+  "commands": [...]}`, sorted by name then app, map keys sorted;
+  `tkCmsApiCommandCatalogHash(catalog)` the first 12 hex characters of the
+  sha256 of its json text. `info` answers `server.catalogHash` in `catalog`
+  (`ApiGetInfoResult.catalog`, the GET root info too; left out, `info` still
+  answering, when a declaration throws): only the hash goes out, never the
+  commands.
 * Secured commands: register the *same* `ApiSecuredEncOptions(encPaths:,
   password:, version:)` on both sides (`securedOptions.add(command, options)`
   or `addCommands([...], options)`), then call `getSecuredApiResult<R>(request)`
@@ -119,7 +152,9 @@ added in one place and reached over either transport.
   relying on a secured command to protect data or money (see above);
   throwing a bare `Exception` out of a handler (wrap it so the client gets a
   code); forgetting `cvAddConstructor` for a custom query/result (it then
-  decodes empty); calling `initFunctions()` twice or serving without it.
+  decodes empty); calling `initFunctions()` twice or serving without it;
+  a new command without its `ApiCommandDef`, or one declared with an access
+  or a `readOnly` its handler does not have.
 
 ## Examples
 
@@ -230,6 +265,21 @@ class MyServerApp extends TkCmsServerAppV2 {
         return await super.onCommand(apiRequest);
     }
   }
+
+  /// Its declaration next to the base commands (the catalog, its hash in
+  /// `info`).
+  @override
+  List<ApiCommandDef> get commandDefs => [
+    ...super.commandDefs,
+    ApiCommandDef(
+      name: commandGreet,
+      description: 'Answers a greeting of name for the signed in user.',
+      access: ApiCommandAccess.user,
+      readOnly: true,
+      newQuery: GreetQuery.new,
+      newResult: GreetResult.new,
+    ),
+  ];
 }
 
 /// Client side.

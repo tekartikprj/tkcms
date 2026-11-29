@@ -102,6 +102,13 @@ class TkAppCmsServerAppBase extends TkCmsServerAppV2 {
     isAppAdmin: isAppAdmin,
   );
 
+  /// The base commands and the `app-user/*` ones ([appUsersHandler]).
+  @override
+  List<ApiCommandDef> get commandDefs => [
+    ...super.commandDefs,
+    ...appUsersHandler.commandDefs,
+  ];
+
   @override
   Future<ApiResult> onCommand(ApiRequest apiRequest) async {
     var result = await appUsersHandler.onCommandOrNull(apiRequest);
@@ -137,7 +144,11 @@ class TkAppCmsServerAppBase extends TkCmsServerAppV2 {
 }
 
 /// Server app.
-class TkCmsServerAppV2 implements TkCmsCommonServerApp {
+///
+/// Declares its commands ([commandDefs], [baseCommandDefs] here) and tells
+/// the hash of their catalog in `info` ([catalogHash]).
+class TkCmsServerAppV2
+    implements TkCmsCommonServerApp, ApiCommandCatalogProvider {
   /// Secured options.
   final securedOptions = TkCmsApiSecuredOptions();
 
@@ -275,16 +286,100 @@ class TkCmsServerAppV2 implements TkCmsCommonServerApp {
   /// [TkAppCmsServerAppBase] overrides it with its app.
   List<String> get infoApps => const [];
 
+  /// The declarations of the commands answered by [onCommand] in every
+  /// server: `echo`, `secured`, `timestamp`, `info`, `cron` and `auth/me`,
+  /// a new list on each call.
+  ///
+  /// What [commandDefs] answers unless overridden; usable without a server
+  /// (the shared server test suite).
+  static List<ApiCommandDef> get baseCommandDefs => [
+    ApiCommandDef(
+      name: apiCommandEcho,
+      description:
+          'Answers the data and the timestamp of the query as they were '
+          'sent.',
+      readOnly: true,
+      newQuery: ApiEchoQuery.new,
+      newResult: ApiEchoResult.new,
+    ),
+    ApiCommandDef(
+      name: apiCommandSecured,
+      description:
+          'Runs the inner command of a secured envelope, checked with the '
+          'secured options the server has for that command (echo in the base '
+          'server), and answers its result.',
+      newQuery: ApiSecuredQuery.new,
+    ),
+    ApiCommandDef(
+      name: commandTimestamp,
+      description: 'Answers the server time, an iso8601 UTC timestamp.',
+      readOnly: true,
+      newResult: ApiGetTimestampResult.new,
+    ),
+    ApiCommandDef(
+      name: commandInfo,
+      description:
+          'Answers what the server tells about itself: the app of the '
+          'request, its version, the apps it serves, the hash of its command '
+          'catalog, its project id, whether it runs in the functions '
+          'emulator; debug adds its call counts.',
+      readOnly: true,
+      newQuery: ApiGetInfoQuery.new,
+      newResult: ApiGetInfoResult.new,
+    ),
+    ApiCommandDef(
+      name: commandCron,
+      description:
+          'The scheduled job, reached by any caller: nothing in the base '
+          'server, an empty result.',
+      readOnly: true,
+      newResult: ApiEmpty.new,
+    ),
+    ApiCommandDef(
+      name: apiCommandAuthMe,
+      description:
+          'Answers the uid of the signed in user of the callable, null '
+          'without one (always on https).',
+      readOnly: true,
+      newResult: ApiAuthMeResult.new,
+    ),
+  ];
+
+  /// The commands this server declares, [baseCommandDefs] here: a subclass
+  /// adds its own (or those of its handlers), and declares again a base
+  /// command whose behavior it changes (an [onCronCommand] that writes).
+  @override
+  List<ApiCommandDef> get commandDefs => baseCommandDefs;
+
+  /// The hash of the catalog of [commandDefs]
+  /// ([tkCmsApiCommandCatalogHash]), told by `info`.
+  ///
+  /// Computed on each call: handlers added after the construction are in it.
+  String get catalogHash =>
+      tkCmsApiCommandCatalogHash(tkCmsApiCommandCatalog(this));
+
   /// Get info on the server.
+  ///
+  /// A failure computing [catalogHash] (a declaration that throws) is
+  /// printed and leaves `catalog` out: `info` (the GET root info too) still
+  /// answers.
   Future<ApiResult> onGetInfoCommand(ApiRequest apiRequest) async {
     var getInfoQuery = apiRequest.queryOrNull<ApiGetInfoQuery>();
     var debug = getInfoQuery?.debug.v ?? false;
     var app = apiRequest.app.v;
+    String? catalog;
+    try {
+      catalog = catalogHash;
+    } catch (e) {
+      // ignore: avoid_print
+      print('info catalog hash error $e');
+    }
 
     var result = ApiGetInfoResult()
       ..app.setValue(app)
       ..version.setValue(version?.toString())
       ..apps.setValue(infoApps)
+      ..catalog.setValue(catalog)
       ..projectId.setValue(firebaseContext.projectId)
       ..emulator.setValue(isFunctionsEmulator);
     var instanceCallCount = ++this.instanceCallCount;
@@ -308,6 +403,9 @@ class TkCmsServerAppV2 implements TkCmsCommonServerApp {
   ///
   /// Reached by any client of the https function (no caller check): keep it
   /// idempotent and cheap.
+  ///
+  /// Declared read only here ([baseCommandDefs]): an override that writes (a
+  /// purge) declares `cron` again in [commandDefs], `readOnly: false`.
   Future<ApiResult> onCronCommand(ApiRequest apiRequest) async {
     return ApiEmpty();
   }

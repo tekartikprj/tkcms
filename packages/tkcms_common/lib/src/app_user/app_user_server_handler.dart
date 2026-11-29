@@ -7,7 +7,7 @@ import 'package:tkcms_common/tkcms_api.dart';
 ///
 /// `app-user/seen` and `app-user/merge` for the signed in user (callable
 /// transport only), list, get and purge for an app admin ([isAppAdmin]).
-class TkCmsAppUsersServerHandler {
+class TkCmsAppUsersServerHandler implements ApiCommandCatalogProvider {
   /// The users of the app, with admin rights.
   final TkCmsAppUsersFirestore appUsers;
 
@@ -19,6 +19,63 @@ class TkCmsAppUsersServerHandler {
     required this.appUsers,
     required this.isAppAdmin,
   });
+
+  /// The five `app-user/*` commands.
+  @override
+  List<ApiCommandDef> get commandDefs {
+    // The nested models of the results (ApiAppUser) need their builders.
+    initTkCmsAppUserBuilders();
+    return [
+      ApiCommandDef(
+        name: apiCommandAppUserSeen,
+        description:
+            'Records that the signed in user uses the app now (its app '
+            'version and platform) and answers when to tell it again.',
+        access: ApiCommandAccess.user,
+        newQuery: ApiAppUserSeenQuery.new,
+        newResult: ApiAppUserSeenResult.new,
+      ),
+      ApiCommandDef(
+        name: apiCommandAppUserList,
+        description:
+            'A page of the users of the app, by last seen or creation, '
+            'newest first, filtered by anonymous or email prefix.',
+        access: ApiCommandAccess.appAdmin,
+        readOnly: true,
+        newQuery: ApiAppUserListQuery.new,
+        newResult: ApiAppUserListResult.new,
+      ),
+      ApiCommandDef(
+        name: apiCommandAppUserGet,
+        description:
+            'One user of the app by its userId, with what the auth tells '
+            'about it (exists, anonymous, disabled).',
+        access: ApiCommandAccess.appAdmin,
+        readOnly: true,
+        newQuery: ApiAppUserGetQuery.new,
+        newResult: ApiAppUserGetResult.new,
+      ),
+      ApiCommandDef(
+        name: apiCommandAppUserPurge,
+        description:
+            'Purges the given users or those not seen since seenBefore '
+            '(anonymous only by default) and writes a report: a dry run '
+            'unless dryRun is false.',
+        access: ApiCommandAccess.appAdmin,
+        newQuery: ApiAppUserPurgeQuery.new,
+        newResult: ApiAppUserPurgeResult.new,
+      ),
+      ApiCommandDef(
+        name: apiCommandAppUserMerge,
+        description:
+            'Hands what the anonymous user of anonymousIdToken did to the '
+            'signed in user, then purges that anonymous user.',
+        access: ApiCommandAccess.user,
+        newQuery: ApiAppUserMergeQuery.new,
+        newResult: ApiAppUserMergeResult.new,
+      ),
+    ];
+  }
 
   static ApiException _error(String code, String message) =>
       (ApiError()

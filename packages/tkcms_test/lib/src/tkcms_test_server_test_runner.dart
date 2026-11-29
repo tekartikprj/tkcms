@@ -7,6 +7,7 @@ import 'package:tkcms_common/tkcms_common.dart';
 import 'package:tkcms_common/tkcms_firestore.dart';
 import 'package:tkcms_common/tkcms_flavor.dart';
 import 'package:tkcms_common/tkcms_server.dart';
+import 'package:tkcms_test/src/api_command_defs_test_runner.dart';
 import 'package:tkcms_test/tkcms_test_server.dart';
 import 'package:tkcms_test/tkcms_test_server_api.dart';
 
@@ -152,6 +153,7 @@ void testServerTest(Future<TestApiContext> Function() initAllContext) {
       expect(map['error'], isNull);
       var result = map['result'] as Map;
       expect(result['apps'], isEmpty);
+      expect(result['catalog'], allOf(isA<String>(), isNotEmpty));
       expect(result.containsKey('app'), isFalse);
       expect(result.containsKey('i'), isFalse);
       expect(result.containsKey('g'), isFalse);
@@ -183,6 +185,46 @@ void testServerTest(Future<TestApiContext> Function() initAllContext) {
   test('info apps', () async {
     var info = await apiService.getInfo();
     expect(info.apps.v, isEmpty);
+  });
+  group('command defs', () {
+    /// The callable when the context has one (the only transport carrying a
+    /// user), signed in with the context credentials when [asUser].
+    Future<String?> send(ApiRequest request, {required bool asUser}) async {
+      var auth = context.firebaseAuth;
+      var credentials = context.credentials;
+      if (asUser) {
+        if (apiService.callableApi == null ||
+            auth == null ||
+            credentials == null) {
+          fail('no callable, auth or credentials to send as a user');
+        }
+        await auth.signInWithCredentials(credentials);
+      } else {
+        await auth?.signOut();
+      }
+      try {
+        await apiService.getApiResult<ApiEmpty>(request, noRetry: true);
+        return null;
+      } on ApiException catch (e) {
+        var error = e.error;
+        if (error == null) {
+          // Not an answer of the server (transport failure).
+          rethrow;
+        }
+        return error.code.v;
+      } finally {
+        if (asUser) {
+          await auth!.signOut();
+        }
+      }
+    }
+
+    // Every server of the suite is a TkCmsServerAppV2 (memory, Dart, node,
+    // deployed): its base commands.
+    apiCommandDefsTests(
+      commandDefs: () => TkCmsServerAppV2.baseCommandDefs,
+      send: send,
+    );
   });
   test('callAuthMe', () async {
     var callableApi = apiService.callableApi;

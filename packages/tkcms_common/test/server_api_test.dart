@@ -17,6 +17,7 @@ import 'package:tkcms_common/tkcms_firestore.dart';
 Future<void> main() async {
   late TkCmsApiServiceBaseV2 apiService;
   late FfServer ffServerHttp;
+  late TkCmsServerAppV2 ffServerApp;
   // debugWebServices = devWarning(true);
   setUpAll(() async {
     var ffServicesContext = await initFirebaseServicesMemory();
@@ -28,7 +29,7 @@ Future<void> main() async {
       firebaseContext: ffServerContext,
       flavorContext: FlavorContext.test,
     );
-    var ffServerApp = TkCmsServerAppV2(
+    ffServerApp = TkCmsServerAppV2(
       context: serverAppContext,
       apiVersion: apiVersion2,
       version: Version(1, 2, 3),
@@ -73,6 +74,53 @@ Future<void> main() async {
     print(info);
     //    expect(info.version.v, appVersion.toString());
   });
+  test('info answers the catalog hash', () async {
+    var hash = ffServerApp.catalogHash;
+    expect(hash, matches(RegExp(r'^[0-9a-f]{12}$')));
+    expect((await apiService.getInfo()).catalog.v, hash);
+    expect(
+      (await apiService.getApiResult<ApiGetInfoResult>(
+        ApiRequest(command: commandInfo),
+        preferHttp: true,
+      )).catalog.v,
+      hash,
+    );
+  });
+  test('catalog of an app server', () async {
+    var ffServicesContext = await initFirebaseServicesMemory();
+    var ffServerContext = await ffServicesContext.initServer();
+    addTearDown(ffServerContext.close);
+    var app = TkAppCmsServerAppBase(
+      'my-app',
+      context: TkCmsServerAppContext(
+        firebaseContext: ffServerContext,
+        flavorContext: FlavorContext.test,
+      ),
+    );
+    var commands = (tkCmsApiCommandCatalog(app)['commands'] as List)
+        .cast<Map>();
+    expect(
+      {
+        for (var command in commands)
+          command['name']: '${command['access']} ${command['readOnly']}',
+      },
+      {
+        'app-user/get': 'appAdmin true',
+        'app-user/list': 'appAdmin true',
+        'app-user/merge': 'user false',
+        'app-user/purge': 'appAdmin false',
+        'app-user/seen': 'user false',
+        'auth/me': 'public true',
+        'cron': 'public true',
+        'echo': 'public true',
+        'info': 'public true',
+        'secured': 'public false',
+        'timestamp': 'public true',
+      },
+    );
+    expect(commands.map((command) => command['app']), everyElement(isNull));
+    expect(app.catalogHash, isNot(ffServerApp.catalogHash));
+  });
   test('infoApps of an app server', () async {
     var ffServicesContext = await initFirebaseServicesMemory();
     var ffServerContext = await ffServicesContext.initServer();
@@ -114,6 +162,8 @@ Future<void> main() async {
       var root = await get('http://localhost/');
       expect(root['error'], isNull);
       expect(root['result'], isNotNull);
+      // The GET info tells the catalog too (prod included).
+      expect((root['result'] as Map)['catalog'], app.catalogHash);
       var other = await get('http://localhost/x');
       expect(other['result'], isNull);
       var error = other['error'] as Map;

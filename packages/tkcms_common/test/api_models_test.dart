@@ -140,11 +140,12 @@ void main() {
           'uri': 'text_2',
           'version': 'text_3',
           'apps': ['text_4'],
-          'projectId': 'text_5',
-          'g': 6,
-          'i': 7,
-          'debug': true,
-          'emulator': false,
+          'catalog': 'text_5',
+          'projectId': 'text_6',
+          'g': 7,
+          'i': 8,
+          'debug': false,
+          'emulator': true,
         },
       );
     });

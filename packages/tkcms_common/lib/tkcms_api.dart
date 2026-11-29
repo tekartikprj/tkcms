@@ -21,6 +21,17 @@ export 'src/api/api_command.dart'
         apiCommandEchoSecuredOptionsV1,
         apiCommandEchoSecured,
         apiCommandAuthMe;
+export 'src/api/api_command_catalog.dart'
+    show
+        tkCmsApiCommandCatalogVersion,
+        tkCmsApiCommandCatalog,
+        tkCmsApiCommandCatalogHash;
+export 'src/api/api_command_def.dart'
+    show
+        ApiCommandAccess,
+        ApiCommandDef,
+        ApiCommandCatalogProvider,
+        tkCmsCvModelJsonSchema;
 export 'src/api/api_exception.dart';
 export 'src/api/api_handler.dart' show FestenaoApiHandler;
 export 'src/api/api_service_base_v1.dart';

@@ -97,6 +97,10 @@ class ApiGetInfoResult extends ApiResult {
   /// Apps served by the server, empty when it does not tell.
   late final apps = CvListField<String>('apps');
 
+  /// The hash of the server's command catalog
+  /// (`tkCmsApiCommandCatalogHash`), null for a server deployed before it.
+  late final catalog = CvField<String>('catalog');
+
   /// Project id.
   late final projectId = CvField<String>('projectId');
 
@@ -112,6 +116,7 @@ class ApiGetInfoResult extends ApiResult {
     uri,
     version,
     apps,
+    catalog,
     // Debug only
     projectId,
     globalInstanceCallCount,
