@@ -38,6 +38,18 @@ dependencies:
       path: firebase_emulator
 dev_dependencies:
   lints: ">=6.1.0"
+  test: ">=1.31.0"
+  # functions.yaml checks
+  yaml: ">=3.1.0"
+  path: ">=1.9.1"
+  # trigger chain emulator test: the Node stub build, the emulator calls
+  http: ">=1.2.0"
+  process_run: ">=1.3.4"
+  tekartik_app_node_build:
+    git:
+      url: https://github.com/tekartik/app_node_utils.dart
+      path: app_build
+    version: '>=0.3.6'
   tekartik_lints:
     git:
       url: https://github.com/tekartik/common.dart

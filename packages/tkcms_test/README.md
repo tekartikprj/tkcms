@@ -52,6 +52,39 @@ its `test`, `echo_v1`, `echo_v2`, `echo_v1_client_v2_server` and
 `test_secured_whoami` commands. A deployed test server built before these
 tests were added fails them until it is deployed again.
 
+## The reference trigger stub (`tkcms_test_trigger.dart`)
+
+What both builds of the trigger stub (Node: `tkcms_ff` `bin/trigger_main.dart`;
+Dart-native: `tkcms_ff_dart/trigger_native`) and the Dart functions they
+call (`tkcms_ff_dart/functions`) share:
+
+- `TkCmsTestTriggerDefs(flavorContext)`: the schedule (`cronv2dev`,
+  `0 4 * * *` Europe/Paris; prod `cronv2prod`, `0 3 * * *`), the task
+  function (`taskv2dev` / `taskv2prod`, default queue limits), the Dart run
+  function (`taskrundartv2<flavor>`) and command function, the app sent to
+  `cron` (`tkcms_dev` / `tkcms_prod`), the Firestore paths of the records;
+- the urls of the Dart functions: in the emulator
+  `tkCmsTestFunctionEmulatorUri(projectId:, name:)`
+  (`http://127.0.0.1:5001/<project>/europe-west1/<name>`); deployed their
+  Cloud Run url, `tkCmsTestFunctionCloudRunUri(name:, cloudRunDomain:)`
+  (`https://<name>-<domain>`, e.g. `abcdefghij-ew.a.run.app`; a Dart
+  function's `cloudfunctions.net` url answers a 404), the domain a constant
+  of each build's entry point, required outside the emulator (empty in the
+  reference: not deployed);
+- `TkCmsTestTriggerServerApp`: a `TkCmsTestServerApp` which, in the
+  emulator only (`emulator: true`), records what its `cron` command and its
+  run function handler (`onTriggerTask`) get in Firestore
+  (`test_trigger/<app>/cron`, `test_trigger/<app>/task`, a task failing on
+  purpose its first `failUntil` attempts) and serves `test-trigger/enqueue`,
+  enqueuing such a task to the stub's task function at its emulator url
+  (`uri`). Elsewhere (deployed) its `cron` is the base one and the enqueue
+  is refused (no retry): a deployed test server writes and enqueues nothing
+  for its callers.
+
+`test/tkcms_test_trigger_test.dart` runs the chain in process (memory
+functions, `TaskQueueServiceMemory`); `tkcms_ff_dart` runs it in the
+emulator.
+
 ## What to know
 
 - `testServerTest` declares its own `setUpAll`/`tearDownAll`: call it in

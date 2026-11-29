@@ -74,6 +74,25 @@ Dart VM when run locally — and serves them from a `bin/main.dart` that
   `TkCmsServerAppV2` from `tkcms_common` over a local sembast or memory
   services context, on the Dart VM. The dart runtime deployment lives in the
   sibling package `tkcms_ff_dart` instead.
+* The trigger stub, `bin/trigger_main.dart`: the schedules and task queues
+  the Dart runtime cannot deploy, a `FfTriggerApp`
+  (`lib/src/ff_trigger_app.dart`, a `TkCmsTriggerApp` of
+  `tkcms_common/tkcms_trigger.dart` built from `TkCmsTestTriggerDefs` of
+  `tkcms_test`) per flavor: `cronv2<flavor>` calls the `cron` command of
+  `commanddartv2<flavor>`, `taskv2<flavor>` forwards its tasks to
+  `taskrundartv2<flavor>`; no other logic. It reads `GCLOUD_PROJECT` and
+  `FUNCTIONS_EMULATOR` (`platformUniversal.environment`: `isFunctionsEmulator`
+  of tkcms_common is false on Node); outside the emulator it needs the Cloud
+  Run domain of the Dart functions (`cloudRunDomain`, the constant
+  `_cloudRunDomain` of the entry point, not a `.env` variable: the CLI loads
+  the source at deploy without them; required, a Dart function's
+  `cloudfunctions.net` url answers a 404); it drops the identity token in
+  the emulator. Built to `deploy_trigger/functions/index.js`
+  (`GcfNodeAppOptions(srcFile: 'trigger_main.dart', deployDir:
+  'deploy_trigger')`, codebase `triggers`); its command functions share the
+  names of `bin/main.dart`. `test/trigger_app_node_test.dart` checks the
+  registered `__endpoint`s on node (`npm install` at the package root, then
+  `dart test -p node`).
 * Anti-patterns: importing `dart:io` (or any io-only package) from code reached
   by `bin/main.dart` — it must compile to JS; calling `serve()` before
   `initFunctions()`; registering the same flavor twice; deploying without

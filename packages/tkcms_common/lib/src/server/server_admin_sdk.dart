@@ -1,6 +1,10 @@
 import 'package:tekartik_common_utils/common_utils_import.dart';
+import 'package:tekartik_firebase_functions/firebase_functions_tasks.dart'
+    show TaskQueueHandler, TaskQueueRequest;
 import 'package:tekartik_firebase_functions_admin_sdk/functions_admin_sdk.dart';
 import 'package:tkcms_common/src/server/server_v2.dart';
+import 'package:tkcms_common/src/trigger/trigger_task.dart'
+    show tkCmsForwardedTaskFromBodyOrNull;
 import 'package:tkcms_common/tkcms_api.dart';
 
 /// Options must be declared here
@@ -85,4 +89,58 @@ extension TkCmsServerAppAdminSdkExt on TkCmsServerAppV2 {
     }
     return Response.ok(response.toJson());
   }
+}
+
+/// Answers a task forwarded by `tkCmsTaskForwarder` (the Node build of a
+/// trigger app) in the body of a Dart (admin sdk) https run function: the
+/// Dart runtime counterpart of `tkCmsHandleForwardedTask`, which needs an
+/// `ExpressHttpRequest` (Node, the memory and http servers); native
+/// `firebase.https.onRequest` handlers get a [Request]:
+///
+/// ```dart
+/// firebase.https.onRequest(
+///   name: 'taskrundartv2dev',
+///   options: const HttpsOptions(
+///     region: Region(SupportedRegion.europeWest1),
+///     invoker: Invoker.private(),
+///   ),
+///   (request) => tkCmsHandleForwardedTaskAdminSdk(request, app.onTask),
+/// );
+/// ```
+///
+/// Runs [handler] with the task of the body of [request], as a Dart-native
+/// task function would, so that both call the same handler.
+///
+/// Returns a 400 response when the body is not a forwarded task (a json
+/// object with an `id` and a `queueName` strings, `retryCount` and
+/// `executionCount` numbers, any `data`), without calling [handler]; a 200
+/// one when [handler] completes; a 500 one when it throws (logged), so that
+/// the forwarder throws and Cloud Tasks retries the task.
+Future<Response> tkCmsHandleForwardedTaskAdminSdk(
+  Request request,
+  TaskQueueHandler handler,
+) async {
+  TaskQueueRequest? task;
+  try {
+    var body = await request.readAsString();
+    task = tkCmsForwardedTaskFromBodyOrNull(
+      body.isEmpty ? null : jsonDecode(body),
+    );
+  } catch (_) {
+    task = null;
+  }
+  if (task == null) {
+    return Response(httpStatusCodeBadRequest, body: 'not a forwarded task');
+  }
+  try {
+    await handler(task);
+  } catch (e) {
+    // ignore: avoid_print
+    print('forwarded task ${task.id} (${task.queueName}) error: $e');
+    return Response(
+      httpStatusCodeInternalServerError,
+      body: 'task ${task.id} failed: $e',
+    );
+  }
+  return Response.ok('ok');
 }

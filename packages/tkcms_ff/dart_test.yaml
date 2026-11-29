@@ -1,0 +1,5 @@
+# test/trigger_app_node_test.dart runs on node (the npm modules of
+# package.json), test/package_json_test.dart on the vm.
+platforms:
+  - vm
+  - node

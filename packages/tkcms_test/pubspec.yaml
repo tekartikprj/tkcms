@@ -13,6 +13,12 @@ dependencies:
       url: https://github.com/tekartikprj/tkcms.git
       path: packages/tkcms_common
   dev_test: ">=1.0.3"
+  # The task queue types (tkcms_test_trigger.dart).
+  tekartik_firebase_functions:
+    git:
+      url: https://github.com/tekartik/firebase_functions.dart
+      path: firebase_functions
+    version: '>=0.4.1'
   # path: ^1.8.0
 
 dev_dependencies:

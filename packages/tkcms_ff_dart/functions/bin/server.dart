@@ -6,10 +6,8 @@ import 'package:tekartik_firebase_functions_admin_sdk/functions_admin_sdk.dart';
 import 'package:tkcms_common/firebase/firebase.dart';
 import 'package:tkcms_common/server/server_admin_sdk.dart';
 import 'package:tkcms_common/server/server_common.dart';
-import 'package:tkcms_common/src/server/server_v1.dart';
 import 'package:tkcms_common/tkcms_flavor.dart';
-
-import 'package:tkcms_test/tkcms_test_server.dart';
+import 'package:tkcms_test/tkcms_test_trigger.dart';
 
 const _httpsOptions = HttpsOptions(
   cors: Cors(['*']),
@@ -41,13 +39,23 @@ void main(List<String> args) {
     var fbContext = (initFirebaseServicesAdminSdk().copyWith(
       firebaseApp: firebase.firebaseApp,
     )).initSync();
-
-    var appDev = TkCmsTestServerApp(
-      context: TkCmsServerAppContext(
-        firebaseContext: fbContext,
-        flavorContext: FlavorContext.dev,
-      ),
+    // The test task enqueued by `test-trigger/enqueue` (the emulator url of
+    // the task function of the stub in the emulator).
+    var taskQueueService = taskQueueServiceAdminSdk(
+      firebase.firebaseApp,
+      defaultRegion: 'europe-west1',
     );
+
+    TkCmsTestTriggerServerApp newApp(FlavorContext flavorContext) =>
+        TkCmsTestTriggerServerApp(
+          context: TkCmsServerAppContext(
+            firebaseContext: fbContext,
+            flavorContext: flavorContext,
+          ),
+          taskQueueService: taskQueueService,
+          emulator: isFunctionsEmulator,
+        );
+    var appDev = newApp(FlavorContext.dev);
 
     // https://firebase.google.com/docs/functions/http-events
     firebase.https.onRequest(
@@ -60,12 +68,7 @@ void main(List<String> args) {
       options: _callableOptions,
       firebase.callHandler(appDev.functionsCallDartV2Handler),
     );
-    var appProd = TkCmsTestServerApp(
-      context: TkCmsServerAppContext(
-        firebaseContext: fbContext,
-        flavorContext: FlavorContext.prod,
-      ),
-    );
+    var appProd = newApp(FlavorContext.prod);
 
     // https://firebase.google.com/docs/functions/http-events
     firebase.https.onRequest(
@@ -77,6 +80,34 @@ void main(List<String> args) {
       name: callableFunctionCommandDartV2Prod,
       options: _callableOptions,
       firebase.callHandler(appProd.functionsCallDartV2Handler),
+    );
+
+    // The run functions the task functions of the trigger stub forward to
+    // (tkcms_ff bin/trigger_main.dart; trigger_native in the emulator):
+    // private (the invoker of the stub's service account is granted by
+    // hand), the job timeout (the task function waits 60 s more). Literals
+    // (the functions.yaml generator reads no constant here): the
+    // TkCmsTestTriggerDefs names, checked by
+    // test/trigger_functions_yaml_test.dart.
+    firebase.https.onRequest(
+      name: 'taskrundartv2dev',
+      options: const HttpsOptions(
+        region: Region(SupportedRegion.europeWest1),
+        timeoutSeconds: TimeoutSeconds(300),
+        invoker: Invoker.private(),
+      ),
+      (request) =>
+          tkCmsHandleForwardedTaskAdminSdk(request, appDev.onTriggerTask),
+    );
+    firebase.https.onRequest(
+      name: 'taskrundartv2prod',
+      options: const HttpsOptions(
+        region: Region(SupportedRegion.europeWest1),
+        timeoutSeconds: TimeoutSeconds(300),
+        invoker: Invoker.private(),
+      ),
+      (request) =>
+          tkCmsHandleForwardedTaskAdminSdk(request, appProd.onTriggerTask),
     );
   });
 }

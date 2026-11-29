@@ -15,4 +15,14 @@ void main() {
       firebaseFunctionsNpmPackageName,
     ],
   );
+  // The trigger stub (bin/trigger_main.dart) and the node tests.
+  for (var path in ['deploy_trigger/functions', '.']) {
+    firebaseNodePackageJsonTests(
+      path: path,
+      requiredDependencies: [
+        firebaseAdminNpmPackageName,
+        firebaseFunctionsNpmPackageName,
+      ],
+    );
+  }
 }

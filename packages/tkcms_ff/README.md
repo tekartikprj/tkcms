@@ -82,6 +82,44 @@ functions_node is written for (`firebase-admin ^14.4.0`, `firebase-functions
 ^7.3.2`: the v2 api of the root module). `test/package_json_test.dart` checks
 them (`dart test`).
 
+## Trigger stub (`bin/trigger_main.dart`)
+
+The reference trigger stub: the schedules and task queues the Dart runtime
+cannot deploy yet, held by a Node app with no other logic (`FfTriggerApp`, a
+`TkCmsTriggerApp` of `tkcms_common/tkcms_trigger.dart`, per flavor), calling
+the Dart functions of `tkcms_ff_dart`:
+
+- `cronv2dev` (`0 4 * * *` Europe/Paris; `cronv2prod`, `0 3 * * *`) calls
+  the `cron` command of `commanddartv2<flavor>`;
+- `taskv2dev` / `taskv2prod` (the queue too: 3 attempts, 10 s minimum
+  backoff, 1 at a time, 360 s) forwards each task to the private Dart run
+  function `taskrundartv2<flavor>`, with an identity token (none in the
+  emulator);
+- `commandv2<flavor>` / `callcommandv2<flavor>` answer `info` with the
+  triggers.
+
+Outside the emulator `FfTriggerApp` needs the Cloud Run domain of the Dart
+functions (`cloudRunDomain`, e.g. `abcdefghij-ew.a.run.app`; the constant
+`_cloudRunDomain` of `bin/trigger_main.dart`, empty in this reference, not
+deployed): a Dart function is called by its Cloud Run url
+(`https://<name>-<domain>`), its `cloudfunctions.net` url answers a 404.
+Without it the app throws at start, so a deploy fails when the CLI loads
+the source (which it does without the `.env` variables: a constant, not an
+environment variable).
+
+The values are `TkCmsTestTriggerDefs` (`tkcms_test/tkcms_test_trigger.dart`),
+shared with its Dart-native build (`tkcms_ff_dart/trigger_native`). Built
+like the main app to its own folder, `deploy_trigger/` (codebase
+`triggers`): `GcfNodeAppOptions(srcFile: 'trigger_main.dart', deployDir:
+'deploy_trigger')`. Its command function names are those of `bin/main.dart`:
+in one project, deploy only its trigger functions
+(`functions:triggers:cronv2dev,...`).
+
+Tests: `test/trigger_app_node_test.dart` (`dart test -p node`, the npm
+modules of the root `package.json`: `npm install` first) checks the
+registered endpoints; the whole chain runs in the emulator in
+`tkcms_ff_dart/test/trigger_chain_emulator_test.dart`.
+
 ## What to know
 
 - Node only: no `dart:io` (or io only package) in the code `bin/main.dart`

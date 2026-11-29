@@ -67,3 +67,7 @@ node_modules/
 
 # dataconnect generated files
 .dataconnect
+
+# The emulator configurations of the trigger chain test (the root ignores
+# dot files): FirebaseEmulatorService needs their .firebaserc.
+!/trigger_chain/*/.firebaserc

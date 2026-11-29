@@ -7,11 +7,38 @@ reference project of that setup:
 
 - `functions/bin/server.dart`: what `firebase deploy` runs, one app per
   flavor (`commanddartv2dev` / `callcommanddartv2dev` on the dev flavor,
-  `commanddartv2prod` / `callcommanddartv2prod` on the prod one);
+  `commanddartv2prod` / `callcommanddartv2prod` on the prod one), a
+  `TkCmsTestTriggerServerApp` (`tkcms_test`), plus the private run
+  functions of the trigger stub, `taskrundartv2dev` / `taskrundartv2prod`
+  (`tkCmsHandleForwardedTaskAdminSdk`, 300 s);
+- `trigger_native/`: the trigger stub's Dart-native build, a package of its
+  own (the `functions.yaml` generator scans every file of a package): the
+  `taskv2<flavor>` task functions and the `onschedule-0-4` (dev) /
+  `onschedule-0-3` (prod) schedules declared with
+  `firebase.tasks.onTaskDispatched` / `firebase.scheduler.onSchedule`,
+  calling `tkCmsTaskForwarder` / `tkCmsCallCron` like the Node build
+  (`tkcms_ff` `bin/trigger_main.dart`); emulator only (the CLI deploys
+  neither yet), never loaded next to the Node build (same task function
+  names);
 - `lib/functions.dart`: `declareRunner(app, functions)`, the same handlers on a
   `FirebaseFunctionsAdminSdkHttp` server, for tests in process;
 - `test/tkcms_admin_sdk_api_test.dart`: the shared api suite of `tkcms_test`
-  against an in memory admin sdk http server (no emulator, no project).
+  against an in memory admin sdk http server (no emulator, no project);
+- `test/trigger_functions_yaml_test.dart`: the literals of both
+  `bin/server.dart` and both committed `functions.yaml` (regenerate them
+  with `dart run build_runner build` in `functions/` and `trigger_native/`)
+  against `TkCmsTestTriggerDefs` (`test/src/trigger_functions_expect.dart`;
+  the chain test checks the `functions.yaml` the emulator regenerates);
+- `test/trigger_chain_emulator_test.dart`: the whole trigger chain in the
+  emulator (project `demo-tkcms-trigger-chain`, functions, firestore and
+  tasks emulators), once with the Node stub (`trigger_chain/node`, built
+  with dart2js by the test) and once with the Dart-native one
+  (`trigger_chain/native`), each next to `functions/`: a task enqueued by
+  the Dart `test-trigger/enqueue` command (with the emulator url as `uri`;
+  served in the emulator only, as the `cron` records)
+  reaches the run function through the stub, retried after a 500; the
+  schedule, fired by hand, reaches `onCronCommand`. Skipped without the
+  firebase CLI; on the Mac put `/opt/homebrew/bin` first in the PATH.
 
 ## Getting started
 

@@ -9,5 +9,6 @@ workspace:
   - packages/tkcms_ff
   - packages/tkcms_ff_dart
   - packages/tkcms_ff_dart/functions
+  - packages/tkcms_ff_dart/trigger_native
   - packages/tkcms_support
   - packages/tkcms_test

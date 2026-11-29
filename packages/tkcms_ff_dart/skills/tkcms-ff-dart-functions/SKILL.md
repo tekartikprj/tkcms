@@ -90,6 +90,22 @@ suites (firebase emulator, and an in-memory admin sdk http server).
 * Deploy with `firebase deploy --only functions` from the package root (where
   `firebase.json` lives). There is no build step: the dart runtime compiles the
   `functions/` package itself.
+* Triggers the Dart runtime cannot deploy (schedules, task queues) live in a
+  trigger stub (`tkcms_trigger.dart`): the Node build in `tkcms_ff`
+  (`bin/trigger_main.dart`), the Dart-native build in `trigger_native/` (its
+  own package: the `functions.yaml` generator scans every `.dart` file of a
+  package and ignores `if (false)`), both from `TkCmsTestTriggerDefs`
+  (`tkcms_test`). The Dart side is a private run function per flavor
+  (`taskrundartv2<flavor>`, `Invoker.private()`) answering with
+  `tkCmsHandleForwardedTaskAdminSdk(request, handler)` (a native handler
+  gets a shelf `Request`, not the `ExpressHttpRequest` of
+  `tkCmsHandleForwardedTask`), and the `cron` command. Options are literals
+  (a constant is dropped from `functions.yaml`): pinned by
+  `test/trigger_functions_yaml_test.dart`. In the emulator a Dart enqueue
+  passes the emulator url of the task function as `uri`; two codebases never
+  declare the same function name in one emulator run (the later one wins
+  silently): `test/trigger_chain_emulator_test.dart` runs the Node stub and
+  the native one in two runs (`trigger_chain/node`, `trigger_chain/native`).
 * Anti-patterns: building the app of the prod functions with
   `FlavorContext.dev` (each flavor has its own user access paths: one app
   per flavor, `FlavorContext.prod` for the `…Prod` names); registering the
