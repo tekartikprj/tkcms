@@ -20,6 +20,19 @@ final baseCmsServerSecuredOptions = TkCmsApiSecuredOptions()
   ..add(apiCommandEcho, apiCommandEchoSecuredOptions)
   ..add(apiCommandEchoSecured, apiCommandEchoSecuredOptionsV2);
 
+/// Throws an `invalid-argument` api error (`command needed`, no retry) when
+/// [apiRequest] has no command (null or empty); does nothing otherwise.
+void tkCmsApiRequestCheckCommand(ApiRequest apiRequest) {
+  var command = apiRequest.command.v;
+  if (command == null || command.isEmpty) {
+    throw (ApiError()
+          ..code.v = HttpsErrorCode.invalidArgument
+          ..message.v = 'command needed'
+          ..noRetry.v = true)
+        .exception();
+  }
+}
+
 /// With app reference
 class TkAppCmsServerAppBase extends TkCmsServerAppV2 {
   /// App name.
@@ -39,6 +52,9 @@ class TkAppCmsServerAppBase extends TkCmsServerAppV2 {
     required super.context,
     super.apiVersion = apiVersion2,
   });
+
+  @override
+  List<String> get infoApps => [app];
 
   /// How often a client tells the server it uses the app.
   Duration get appUserSeenInterval => tkCmsAppUserSeenIntervalDefault;
@@ -255,6 +271,10 @@ class TkCmsServerAppV2 implements TkCmsCommonServerApp {
       ..timestamp.v = echoQuery.timestamp.v;
   }
 
+  /// Apps this server serves, told in the `info` answer: none by default,
+  /// [TkAppCmsServerAppBase] overrides it with its app.
+  List<String> get infoApps => const [];
+
   /// Get info on the server.
   Future<ApiResult> onGetInfoCommand(ApiRequest apiRequest) async {
     var getInfoQuery = apiRequest.queryOrNull<ApiGetInfoQuery>();
@@ -264,6 +284,7 @@ class TkCmsServerAppV2 implements TkCmsCommonServerApp {
     var result = ApiGetInfoResult()
       ..app.setValue(app)
       ..version.setValue(version?.toString())
+      ..apps.setValue(infoApps)
       ..projectId.setValue(firebaseContext.projectId)
       ..emulator.setValue(isFunctionsEmulator);
     var instanceCallCount = ++this.instanceCallCount;
@@ -333,10 +354,28 @@ class TkCmsServerAppV2 implements TkCmsCommonServerApp {
   }
 
   /// Https command handler
+  ///
+  /// A GET on the function root answers the info (see [onGetInfoCommand]),
+  /// the other requests are api commands in the body.
   Future<void> onHttpsCommand(ExpressHttpRequest request) async {
     try {
-      var requestMap = request.bodyAsMap;
+      if (request.method.toUpperCase() == httpMethodGet) {
+        // The uri is already rewritten past the function name.
+        var path = request.uri.path;
+        if (path.isEmpty || path == '/') {
+          var result = await onGetInfoCommand(
+            ApiRequest()..command.v = commandInfo,
+          );
+          await sendResponse(
+            request,
+            ApiResponse()..result.v = (CvMapModel()..copyFrom(result)),
+          );
+          return;
+        }
+      }
+      var requestMap = request.bodyAsMapOrNull ?? <String, Object?>{};
       var apiRequest = requestMap.cv<ApiRequest>();
+      tkCmsApiRequestCheckCommand(apiRequest);
       // The http transport is NOT authenticated: any client can put any
       // userId in the body. Never trust it, only the callable transport can
       // set it (from `request.context.auth`).

@@ -1,7 +1,13 @@
 import 'package:tekartik_firebase_functions/ff_server.dart';
+import 'package:tekartik_firebase_functions/firebase_functions.dart'
+    show HttpsErrorCode;
+import 'package:tekartik_firebase_functions_admin_sdk/functions_admin_sdk.dart'
+    as ffa
+    show Request;
 import 'package:test/test.dart';
 import 'package:tkcms_common/src/app/tkcms_app.dart';
 import 'package:tkcms_common/src/flavor/flavor.dart';
+import 'package:tkcms_common/src/server/server_admin_sdk.dart';
 import 'package:tkcms_common/src/server/server_v1.dart';
 import 'package:tkcms_common/src/server/server_v2.dart';
 import 'package:tkcms_common/tkcms_api.dart';
@@ -57,6 +63,7 @@ Future<void> main() async {
   test('info', () async {
     var info = await apiService.getInfo();
     expect(info.version.v, '1.2.3');
+    expect(info.apps.v, isEmpty);
     expect(info.instanceCallCount.v, isNull);
     // ignore: avoid_print
     print(info);
@@ -66,6 +73,54 @@ Future<void> main() async {
     print(info);
     //    expect(info.version.v, appVersion.toString());
   });
+  test('infoApps of an app server', () async {
+    var ffServicesContext = await initFirebaseServicesMemory();
+    var ffServerContext = await ffServicesContext.initServer();
+    addTearDown(ffServerContext.close);
+    var app = TkAppCmsServerAppBase(
+      'my-app',
+      context: TkCmsServerAppContext(
+        firebaseContext: ffServerContext,
+        flavorContext: FlavorContext.test,
+      ),
+    );
+    expect(app.infoApps, ['my-app']);
+  });
+  test(
+    'function root handler: GET on a single segment is not the root',
+    () async {
+      // Production (official server) passes the request through with the
+      // handler path `/`: only the root answers the info.
+      var ffServicesContext = await initFirebaseServicesMemory();
+      var ffServerContext = await ffServicesContext.initServer();
+      addTearDown(ffServerContext.close);
+      var app = TkCmsServerAppV2(
+        context: TkCmsServerAppContext(
+          firebaseContext: ffServerContext,
+          flavorContext: FlavorContext.test,
+        ),
+        apiVersion: apiVersion2,
+        version: Version(1, 2, 3),
+      );
+      Future<Map<String, Object?>> get(String url) async {
+        var response = await app.functionsHttpDartV2Handler(
+          ffServerContext.functions,
+          ffa.Request('GET', Uri.parse(url)),
+        );
+        return jsonDecode(await response.readAsString())
+            as Map<String, Object?>;
+      }
+
+      var root = await get('http://localhost/');
+      expect(root['error'], isNull);
+      expect(root['result'], isNotNull);
+      var other = await get('http://localhost/x');
+      expect(other['result'], isNull);
+      var error = other['error'] as Map;
+      expect(error['code'], HttpsErrorCode.invalidArgument);
+      expect(error['message'], 'command needed');
+    },
+  );
   /*
   test('infofb', () async {
     var info = await apiService.getInfoFb();

@@ -94,6 +94,9 @@ class ApiGetInfoResult extends ApiResult {
   /// Server version.
   late final version = CvField<String>('version');
 
+  /// Apps served by the server, empty when it does not tell.
+  late final apps = CvListField<String>('apps');
+
   /// Project id.
   late final projectId = CvField<String>('projectId');
 
@@ -108,6 +111,7 @@ class ApiGetInfoResult extends ApiResult {
     app,
     uri,
     version,
+    apps,
     // Debug only
     projectId,
     globalInstanceCallCount,

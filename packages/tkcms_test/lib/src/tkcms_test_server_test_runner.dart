@@ -121,6 +121,69 @@ void testServerTest(Future<TestApiContext> Function() initAllContext) {
   tearDownAll(() async {
     await context.close();
   });
+  group('http root', () {
+    /// Raw http call on the command url, no api client.
+    Future<Map<String, Object?>> rawHttp(
+      String method, {
+      List<int>? body,
+      Uri? uri,
+    }) async {
+      var client = apiService.httpClientFactory.newClient();
+      try {
+        var response = await httpClientSend(
+          client,
+          method,
+          uri ?? apiService.httpsApiUri!,
+          headers: {
+            if (body != null) httpHeaderContentType: httpContentTypeJson,
+          },
+          body: body,
+        );
+        expect(response.statusCode, 200);
+        return jsonDecode(utf8.decode(response.bodyBytes))
+            as Map<String, Object?>;
+      } finally {
+        client.close();
+      }
+    }
+
+    test('GET root info', () async {
+      var map = await rawHttp(httpMethodGet);
+      expect(map['error'], isNull);
+      var result = map['result'] as Map;
+      expect(result['apps'], isEmpty);
+      expect(result.containsKey('app'), isFalse);
+      expect(result.containsKey('i'), isFalse);
+      expect(result.containsKey('g'), isFalse);
+    });
+    test('GET non-root', () async {
+      var uri = apiService.httpsApiUri!;
+      var map = await rawHttp(
+        httpMethodGet,
+        uri: uri.replace(pathSegments: [...uri.pathSegments, 'x']),
+      );
+      expect(map['result'], isNull);
+      var error = map['error'] as Map;
+      expect(error['code'], HttpsErrorCode.invalidArgument);
+      expect(error['message'], 'command needed');
+    });
+    for (var (name, body) in [
+      ('POST without command', utf8.encode('{}')),
+      ('POST empty body', <int>[]),
+    ]) {
+      test(name, () async {
+        var map = await rawHttp(httpMethodPost, body: body);
+        expect(map['result'], isNull);
+        var error = map['error'] as Map;
+        expect(error['code'], HttpsErrorCode.invalidArgument);
+        expect(error['message'], 'command needed');
+      });
+    }
+  });
+  test('info apps', () async {
+    var info = await apiService.getInfo();
+    expect(info.apps.v, isEmpty);
+  });
   test('callAuthMe', () async {
     var callableApi = apiService.callableApi;
     var auth = context.firebaseAuth;
