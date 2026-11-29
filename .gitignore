@@ -4,7 +4,8 @@
 *.iml
 
 # Local
-.local
+.*
+!.gitignore
 
 /flutter_packages/tkcms_admin_app/pubspec.lock
 /flutter_packages/tkcms_admin_app/.metadata
