@@ -166,7 +166,7 @@ void main() {
       expect(server.catalogHash, tkCmsApiCommandCatalogHash(catalog));
       // The same on every build (vm, node...): a change of a base
       // declaration (or of the schema of its models) updates this hash.
-      expect(server.catalogHash, 'c6c91648dd1c');
+      expect(server.catalogHash, '429019dda3eb');
     });
     test('catalogHash follows the declarations added later', () async {
       var server = _GrowingServer(context: await _memoryContext());

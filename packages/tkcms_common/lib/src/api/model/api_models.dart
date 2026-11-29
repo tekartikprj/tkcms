@@ -42,8 +42,77 @@ void initTkCmsApiBuilders() {
       ApiEchoQuery.new,
       ApiSecuredQuery.new,
       ApiAuthMeResult.new,
+      ApiCronQuery.new,
+      ApiTriggerInfo.new,
     ]);
   }
+}
+
+/// The query of the `cron` command (`commandCron`), optional.
+///
+/// Sent by a cron trigger (`tkCmsCallCron`) of an app with several
+/// schedules: its `onCronCommand` routes on [name].
+class ApiCronQuery extends ApiQuery {
+  /// The cron work to run (a subcommand of `cron`, e.g. `cleanup`), null
+  /// (or no query at all) for the app's single cron work.
+  final name = CvField<String>('name');
+
+  @override
+  late final CvFields fields = [name];
+}
+
+/// [ApiTriggerInfo.kind] of a schedule: a scheduled function calling the
+/// `cron` command of an app.
+const apiTriggerKindSchedule = 'schedule';
+
+/// [ApiTriggerInfo.kind] of a task: a task queue function forwarding its
+/// tasks to a private run function.
+const apiTriggerKindTask = 'task';
+
+/// A trigger declared by a server (a trigger app), told by `info` in
+/// [ApiGetInfoResult.triggers].
+class ApiTriggerInfo extends CvModelBase {
+  /// [apiTriggerKindSchedule] or [apiTriggerKindTask].
+  final kind = CvField<String>('kind');
+
+  /// The function name of the trigger (a task function names its queue).
+  final name = CvField<String>('name');
+
+  /// The schedule (a schedule only), e.g. `0 3 * * *` or
+  /// `every 15 minutes`.
+  final schedule = CvField<String>('schedule');
+
+  /// The time zone of [schedule] (a schedule only), null for the platform
+  /// default (UTC).
+  final timeZone = CvField<String>('timeZone');
+
+  /// How many times a task is tried, first try included (a task only).
+  final maxAttempts = CvField<int>('maxAttempts');
+
+  /// The minimum delay in seconds before a failed task is tried again (a
+  /// task only).
+  final minBackoffSeconds = CvField<int>('minBackoffSeconds');
+
+  /// How many tasks of the queue run at the same time at most (a task
+  /// only).
+  final maxConcurrentDispatches = CvField<int>('maxConcurrentDispatches');
+
+  /// What the trigger calls: for a schedule, the command uri followed by
+  /// ` cron` and the cron name if any (`<uri> cron cleanup`); for a task,
+  /// the uri of the run function.
+  final target = CvField<String>('target');
+
+  @override
+  late final CvFields fields = [
+    kind,
+    name,
+    schedule,
+    timeZone,
+    maxAttempts,
+    minBackoffSeconds,
+    maxConcurrentDispatches,
+    target,
+  ];
 }
 
 /// Get timestamp response.
@@ -110,6 +179,10 @@ class ApiGetInfoResult extends ApiResult {
   /// True when the server is run by the Firebase functions emulator.
   late final emulator = CvField<bool>('emulator');
 
+  /// The triggers the server declares (a trigger app: its schedules and
+  /// task forwarders), null for a server without any.
+  late final triggers = CvModelListField<ApiTriggerInfo>('triggers');
+
   @override
   late final CvFields fields = [
     app,
@@ -123,6 +196,7 @@ class ApiGetInfoResult extends ApiResult {
     instanceCallCount,
     debug,
     emulator,
+    triggers,
   ];
 }
 

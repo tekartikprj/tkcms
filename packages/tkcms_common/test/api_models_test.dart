@@ -146,6 +146,18 @@ void main() {
           'i': 8,
           'debug': false,
           'emulator': true,
+          'triggers': [
+            {
+              'kind': 'text_11',
+              'name': 'text_12',
+              'schedule': 'text_13',
+              'timeZone': 'text_14',
+              'maxAttempts': 15,
+              'minBackoffSeconds': 16,
+              'maxConcurrentDispatches': 17,
+              'target': 'text_18',
+            },
+          ],
         },
       );
     });
