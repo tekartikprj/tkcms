@@ -139,11 +139,12 @@ void main() {
           'app': 'text_1',
           'uri': 'text_2',
           'version': 'text_3',
-          'projectId': 'text_4',
-          'g': 5,
-          'i': 6,
-          'debug': false,
-          'emulator': true,
+          'apps': ['text_4'],
+          'projectId': 'text_5',
+          'g': 6,
+          'i': 7,
+          'debug': true,
+          'emulator': false,
         },
       );
     });
