@@ -25,9 +25,9 @@ const _cloudRunDomain = '';
 /// Dart schedule yet, and a function name lives in one codebase only (the
 /// task functions are named like the Node ones: never loaded next to them).
 ///
-/// The options are literals (the functions.yaml generator reads no
-/// constant): the values of `TkCmsTestTriggerDefs`, checked by
-/// `tkcms_ff_dart/test/trigger_functions_yaml_test.dart`.
+/// The options are literals (the functions.yaml generator drops a constant
+/// inside the options constructor): the values of `TkCmsTestTriggerDefs`,
+/// checked by `tkcms_ff_dart/test/trigger_functions_yaml_test.dart`.
 void main(List<String> args) {
   runFunctions((firebase) async {
     var projectId =

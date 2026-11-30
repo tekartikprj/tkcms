@@ -100,7 +100,8 @@ suites (firebase emulator, and an in-memory admin sdk http server).
   `tkCmsHandleForwardedTaskAdminSdk(request, handler)` (a native handler
   gets a shelf `Request`, not the `ExpressHttpRequest` of
   `tkCmsHandleForwardedTask`), and the `cron` command. Options are literals
-  (a constant is dropped from `functions.yaml`): pinned by
+  (a top-level const options object is read, a constant inside the options
+  constructor is dropped from `functions.yaml`): pinned by
   `test/trigger_functions_yaml_test.dart`. In the emulator a Dart enqueue
   passes the emulator url of the task function as `uri`; two codebases never
   declare the same function name in one emulator run (the later one wins

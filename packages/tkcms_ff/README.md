@@ -94,7 +94,10 @@ the Dart functions of `tkcms_ff_dart`:
 - `taskv2dev` / `taskv2prod` (the queue too: 3 attempts, 10 s minimum
   backoff, 1 at a time, 360 s) forwards each task to the private Dart run
   function `taskrundartv2<flavor>`, with an identity token (none in the
-  emulator);
+  emulator). A task function's timeout is the run function's plus 60 s and
+  stays at most 600 s, the default dispatch deadline of Cloud Tasks (past
+  it the task is retried while the function still runs), unless the
+  enqueue sets a longer one (`dispatchDeadlineSeconds`, 1800 s at most);
 - `commandv2<flavor>` / `callcommandv2<flavor>` answer `info` with the
   triggers.
 

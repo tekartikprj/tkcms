@@ -334,7 +334,9 @@ Future<void> main() async {
     });
     expect(audiences, ['$uri1', '$uri2']);
 
-    // Without metadata server (the emulator): no header, logged.
+    // Without metadata server (the emulator): no header, no throw, logged as
+    // an error naming the audience (a structured log line: a deployed
+    // private function refuses the call).
     metadataUp = false;
     var printed = <String>[];
     var headers = await runZoned(
@@ -344,7 +346,11 @@ Future<void> main() async {
       ),
     );
     expect(headers, isEmpty);
-    expect(printed, [contains('run3')]);
+    expect(printed, hasLength(1));
+    var log = jsonDecode(printed.single) as Map;
+    expect(log['severity'], 'ERROR');
+    expect(log['message'], contains('audience https://example.com/run3'));
+    expect(log['message'], contains('no metadata server'));
   });
 }
 

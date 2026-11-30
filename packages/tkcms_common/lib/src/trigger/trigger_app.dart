@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:tekartik_app_http/app_http.dart'
     show httpClientFactoryUniversal;
 import 'package:tekartik_firebase_functions/firebase_functions_tasks.dart'
@@ -45,9 +47,10 @@ mixin TkCmsTriggerAppMixin on TkCmsServerAppV2 {
   ///
   /// By default the `Authorization` of an identity token for `audience`
   /// ([TkCmsIdentityTokenProvider], one per audience); none when the
-  /// metadata server cannot give one (logged): the emulator accepts the
-  /// call, a deployed private function refuses it (the task is retried).
-  /// Tests override it.
+  /// metadata server cannot give one, never a throw: the emulator accepts
+  /// the call, a deployed private function refuses it (the task is
+  /// retried), so it is logged as an error naming the audience (a JSON line
+  /// of severity `ERROR`, read by Cloud Logging). Tests override it.
   Future<Map<String, String>> Function(Uri audience)
   get triggerIdentityHeaders => _identityHeaders;
 
@@ -60,8 +63,17 @@ mixin TkCmsTriggerAppMixin on TkCmsServerAppV2 {
     try {
       return await provider.authorizationHeaders();
     } catch (e) {
+      // A structured log line (stdout, the Node and Dart runtimes alike):
+      // Cloud Logging reads its severity.
       // ignore: avoid_print
-      print('trigger identity token for $key unavailable, none sent: $e');
+      print(
+        jsonEncode({
+          'severity': 'ERROR',
+          'message':
+              'trigger identity token for audience $key unavailable, none '
+              'sent (a private function refuses the call): $e',
+        }),
+      );
       return const <String, String>{};
     }
   }

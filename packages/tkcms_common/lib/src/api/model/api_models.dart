@@ -190,13 +190,13 @@ class ApiGetInfoResult extends ApiResult {
     version,
     apps,
     catalog,
+    triggers,
     // Debug only
     projectId,
     globalInstanceCallCount,
     instanceCallCount,
     debug,
     emulator,
-    triggers,
   ];
 }
 

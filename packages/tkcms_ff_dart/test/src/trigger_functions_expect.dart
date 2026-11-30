@@ -7,9 +7,10 @@ import 'package:tkcms_test/tkcms_test_trigger.dart';
 import 'package:yaml/yaml.dart';
 
 /// The checks of the Dart declarations of the reference triggers against
-/// [TkCmsTestTriggerDefs]: the `functions.yaml` generator reads literals only
-/// (a constant, even a top-level one, is silently dropped), so the values
-/// are written twice, the defs and the literals of `bin/server.dart`.
+/// [TkCmsTestTriggerDefs]: the `functions.yaml` generator reads a top-level
+/// const options object, but not a constant inside the options constructor
+/// (`TimeoutSeconds(someConstant)` is silently dropped), so the values are
+/// written twice, the defs and the literals of `bin/server.dart`.
 ///
 /// Checked on the source (`bin/server.dart`), on the committed
 /// `functions.yaml` (`test/trigger_functions_yaml_test.dart`), and on the
