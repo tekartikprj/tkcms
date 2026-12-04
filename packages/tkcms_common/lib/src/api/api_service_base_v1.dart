@@ -1,4 +1,5 @@
-import 'package:tekartik_app_http/app_http.dart' as universal;
+// Not app_http: it exports its io client (a web build refuses dart:io).
+import 'package:tekartik_http/http.dart' as universal;
 import 'package:tkcms_common/tkcms_api.dart';
 import 'package:tkcms_common/tkcms_common.dart';
 
