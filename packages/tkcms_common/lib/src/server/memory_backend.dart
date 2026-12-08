@@ -57,6 +57,12 @@ var _memoryBackendCount = 0;
 /// every command signed out. This sets it, for the whole process (a global):
 /// never build a memory backend in a process that also serves real
 /// functions, any client could claim any user id there.
+///
+/// [services] replaces the in memory services
+/// ([initFirebaseServicesMemory]) to keep the data: a local firestore and
+/// auth on an sdb or sembast database (a local backend that survives a
+/// restart). Its firebase must be a `FirebaseLocal` and its functions the
+/// memory ones, as [initFirebaseServicesMemory] builds them.
 Future<TkCmsMemoryBackend<S, A>>
 initTkCmsMemoryBackend<S extends TkCmsServerAppV2, A>({
   required String name,
@@ -64,9 +70,10 @@ initTkCmsMemoryBackend<S extends TkCmsServerAppV2, A>({
   required S Function(TkCmsServerAppContext context) serverApp,
   required A Function(FirebaseFunctionsCallable callableApi) apiService,
   FlavorContext flavorContext = FlavorContext.dev,
+  FirebaseServicesContext? services,
 }) async {
   debugFirebaseFunctionsHttpAllowCallUidHeader = true;
-  var services = await initFirebaseServicesMemory();
+  services ??= await initFirebaseServicesMemory();
   var firebaseApp = await services.firebase.initializeAppAsync(
     options: FirebaseAppOptions(projectId: projectId),
     name: '${name}_memory_${++_memoryBackendCount}',
