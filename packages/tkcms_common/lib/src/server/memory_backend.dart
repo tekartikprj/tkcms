@@ -86,6 +86,9 @@ initTkCmsMemoryBackend<S extends TkCmsServerAppV2, A>({
         firebaseApp: firebaseApp,
         firestore: services.firestoreService.firestore(firebaseApp),
         auth: services.authService.auth(firebaseApp),
+        // As deployed (the admin sdk context has it): a server deleting
+        // the files of a purged entity.
+        storage: services.storageServiceOrNull?.storage(firebaseApp),
         functions: functions,
       ),
       flavorContext: flavorContext,
