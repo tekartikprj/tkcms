@@ -7,6 +7,9 @@
   (`commandDefs`, `TkCmsServerAppV2.baseCommandDefs`) and `info` answers the
   hash of their catalog (`ApiGetInfoResult.catalog`; left out when a
   declaration throws, `info` still answering).
+- `rootMarkAsDeleted` (and `adminDeleteEntity`, `deleteEntity`) leave a
+  missing entity missing and return false: they used to create a document
+  holding only the deleted flags for it.
 
 ## 1.0.0
 

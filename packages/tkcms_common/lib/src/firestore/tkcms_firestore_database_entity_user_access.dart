@@ -895,7 +895,8 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
     return accesses.isNotEmpty;
   }
 
-  /// Mark as deleted, true if modified
+  /// Mark as deleted, true if modified. A missing entity is left missing
+  /// (false): nothing is written, no deleted document is created for it.
   Future<bool> rootMarkAsDeleted(String entityId) async {
     var entityRef = _entityCollection.doc(
       tkCmsCheckDocumentId(entityId, 'entityId'),
@@ -903,7 +904,7 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
 
     return await firestore.cvRunTransaction((txn) async {
       var entity = await txn.refGet(entityRef);
-      if (entity.deleted.v == true) {
+      if (!entity.exists || entity.deleted.v == true) {
         return false;
       }
 

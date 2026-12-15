@@ -54,6 +54,25 @@ void main() {
     );
     expect(otherDb.fsEntityCollectionRef.path, 'app/test/type1');
   });
+  test('delete a missing entity writes nothing', () async {
+    var entityRef = db.fsEntityCollectionRef.doc('missing');
+    expect(await db.rootMarkAsDeleted('missing'), isFalse);
+    // An app admin deleting an entity of another app (a wrong id): no
+    // deleted document created for it.
+    await db.adminDeleteEntity('missing');
+    expect((await entityRef.get(firestore)).exists, isFalse);
+
+    // An existing one: marked once.
+    var entityId = await db.createEntity(
+      userId: 'user1',
+      entity: TestFsEntity()..name.v = 'e1',
+    );
+    expect(await db.rootMarkAsDeleted(entityId), isTrue);
+    expect(await db.rootMarkAsDeleted(entityId), isFalse);
+    var entity = await db.fsEntityCollectionRef.doc(entityId).get(firestore);
+    expect(entity.name.v, 'e1');
+    expect(entity.deleted.v, isTrue);
+  });
   test('create entity with id', () async {
     var entity = TestFsEntity()
       ..name.v = 'e1'
