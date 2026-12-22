@@ -499,7 +499,7 @@ void main() {
 
   test('stale running entry', () async {
     final first = await service.create(def, files: {'in1': _file(10)});
-    await service.start(first.jobId, attempt: 1);
+    await service.start(first.jobId, attempt: def.maxAttempts);
     now = now.add(def.timeout + const Duration(seconds: 1));
 
     // The estimate ignores the stale entry.
@@ -525,9 +525,82 @@ void main() {
     expect(info.estimate!.startInMs, 0);
   });
 
+  test('stale running entry with attempts left: back in line', () async {
+    final first = await service.create(def, files: {'in1': _file(10)});
+    await service.start(first.jobId, attempt: 1);
+    await service.setProgress(first.jobId, 0.5);
+    now = now.add(def.timeout + const Duration(seconds: 1));
+
+    // Killed (memory, timeout): another job changes the queue.
+    final second = await service.create(def);
+    final job = await readJob(first.jobId);
+    expect(job.statusValue, TkCmsJobStatus.queued);
+    expect(job.errorCode.v, isNull);
+    expect(job.expiresAt.v, isNot(ts(now.add(def.retention))));
+    expect(job.progress.v, isNull);
+    expect(await fileExists(first.jobId, 'in1'), isTrue);
+    final state = await readState();
+    expect(state.running.v, isEmpty);
+    expect(state.waiting.v, unorderedEquals([first.jobId, second.jobId]));
+    // Its retry takes it, with its files.
+    expect(await service.start(first.jobId, attempt: 2), isNotNull);
+    expect((await readState()).waiting.v, [second.jobId]);
+  });
+
+  test('a job killed at each attempt ends failed', () async {
+    for (final byCleanup in [true, false]) {
+      final info = await service.create(def, files: {'in1': _file(10)});
+      Future<TkCmsJobStatus?> check() async {
+        now = now.add(def.timeout + const Duration(seconds: 1));
+        if (byCleanup) {
+          await service.cleanupExpired();
+        } else {
+          await service.get(info.jobId);
+        }
+        return (await readJob(info.jobId)).statusValue;
+      }
+
+      for (var attempt = 1; attempt < def.maxAttempts; attempt++) {
+        expect(await service.start(info.jobId, attempt: attempt), isNotNull);
+        expect(await check(), TkCmsJobStatus.queued, reason: '$attempt');
+        // Once is enough.
+        expect((await readState()).waiting.v, [info.jobId]);
+        expect(
+          (await service.get(info.jobId)).job.statusValue,
+          TkCmsJobStatus.queued,
+        );
+        expect((await readState()).waiting.v, [info.jobId]);
+      }
+      await service.start(info.jobId, attempt: def.maxAttempts);
+      expect(await check(), TkCmsJobStatus.failed);
+      expect((await readJob(info.jobId)).errorCode.v, tkCmsJobErrorTimeout);
+      expect(await fileExists(info.jobId, 'in1'), isFalse);
+      expect((await readState()).waiting.v, isEmpty);
+    }
+  });
+
+  test('a killed job whose retry never comes ends failed', () async {
+    for (final seenMeanwhile in [true, false]) {
+      final info = await service.create(def, files: {'in1': _file(10)});
+      await service.start(info.jobId, attempt: 1);
+      final startedAt = now;
+      if (seenMeanwhile) {
+        now = startedAt.add(def.timeout + const Duration(seconds: 1));
+        await service.cleanupExpired();
+        expect((await readJob(info.jobId)).statusValue, TkCmsJobStatus.queued);
+      }
+      now = startedAt.add(maxQueued(def) + const Duration(seconds: 1));
+      final job = (await service.get(info.jobId)).job;
+      expect(job.statusValue, TkCmsJobStatus.failed);
+      expect(job.errorCode.v, tkCmsJobErrorTimeout);
+      expect((await readState()).waiting.v, isEmpty);
+      expect((await readState()).running.v, isEmpty);
+    }
+  });
+
   test('get: a stale running job is failed', () async {
     final info = await service.create(def, files: {'in1': _file(10)});
-    await service.start(info.jobId, attempt: 1);
+    await service.start(info.jobId, attempt: def.maxAttempts);
     // Still running at the timeout.
     now = now.add(def.timeout);
     var got = await service.get(info.jobId);
@@ -547,8 +620,11 @@ void main() {
     expect(job.expiresAt.v, ts(now.add(def.retention)));
     expect(await fileExists(info.jobId, 'in1'), isFalse);
     expect((await readState()).running.v, isEmpty);
-    // Its retry finds it ended.
-    expect(await service.start(info.jobId, attempt: 2), isNull);
+    // A task sent again finds it ended.
+    expect(
+      await service.start(info.jobId, attempt: def.maxAttempts + 1),
+      isNull,
+    );
   });
 
   test('a retry of a stale job takes it again', () async {

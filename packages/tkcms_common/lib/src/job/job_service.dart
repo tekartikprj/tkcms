@@ -184,14 +184,17 @@ class TkCmsJobService {
   /// [tkCmsJobErrorNotFound] when there is none.
   ///
   /// A job running for longer than the `timeout` of its queue (its runner
-  /// killed, on its last attempt or not), or queued for too long (its task
-  /// or its retry never came, see [cleanupExpired]), is ended `failed`
-  /// [tkCmsJobErrorTimeout] first, and told so.
+  /// killed) is first put back in line for its retry, or, on its last
+  /// attempt, ended `failed` [tkCmsJobErrorTimeout], and told so; so is one
+  /// queued for too long (its task or its retry never came, see
+  /// [cleanupExpired]).
   Future<TkCmsJobInfo> get(String jobId) async {
     var job = await _readJob(jobId);
     final def = _queues[job.queueId.v];
     TkCmsJobEstimate? estimate;
-    if (def != null && _isLost(def, job, _now())) {
+    if (def != null && _isInterrupted(def, job, _now())) {
+      job = await _requeueInterrupted(def, jobId);
+    } else if (def != null && _isLost(def, job, _now())) {
       final result = await _endJob(
         jobId,
         status: TkCmsJobStatus.failed,
@@ -248,9 +251,11 @@ class TkCmsJobService {
 
   /// Cleans the jobs, for a scheduled function.
   ///
-  /// First, one transaction per queue fails ([tkCmsJobErrorTimeout]) the
-  /// jobs no runner will end: its stale running jobs (running for longer
-  /// than its `timeout`) and its jobs queued for too long (their task lost
+  /// First, one transaction per queue looks at its stale running jobs
+  /// (running for longer than its `timeout`, their runner killed): one with
+  /// attempts left goes back in line, its task being retried; and fails
+  /// ([tkCmsJobErrorTimeout]) the jobs no runner will end: the stale ones on
+  /// their last attempt and its jobs queued for too long (their task lost
   /// or never dispatched, their retry never coming), which leave the line;
   /// their input files are deleted when the queue says so, the jobs are kept
   /// for the retention.
@@ -292,9 +297,9 @@ class TkCmsJobService {
     return count;
   }
 
-  /// Fails the stale running jobs of [def] and its jobs queued for too long
-  /// (see [cleanupExpired]), in one transaction; a waiting id without job
-  /// leaves the line.
+  /// Fails the stale running jobs of [def] (back in line with attempts left)
+  /// and its jobs queued for too long (see [cleanupExpired]), in one
+  /// transaction; a waiting id without job leaves the line.
   Future<void> _failLostJobs(TkCmsJobQueueDef def, DateTime nowDate) =>
       firestore.cvRunTransaction((txn) async {
         final q = await _QueueTransaction.read(this, txn, def, nowDate);
@@ -434,15 +439,35 @@ class TkCmsJobService {
       );
       final requeued = _isRunning(job, attempt);
       if (requeued) {
-        job
-          ..status.v = TkCmsJobStatus.queued.name
-          ..progress.clear();
-        q.remove(jobId);
-        q.addWaiting(jobId);
-        txn.refSet(paths.job(jobId), job);
+        q.requeueJob(job);
       }
       q.write();
       return requeued;
+    });
+  }
+
+  /// Puts the job [jobId] of [def], found [_isInterrupted], back in line, if
+  /// it still is (its retry may have taken it meanwhile). Returns the job as
+  /// it is then.
+  Future<TkCmsFsJob> _requeueInterrupted(TkCmsJobQueueDef def, String jobId) {
+    final nowDate = _now();
+    return firestore.cvRunTransaction((txn) async {
+      final job = await txn.refGet(paths.job(jobId));
+      if (!job.exists) {
+        throw _notFound(jobId);
+      }
+      final q = await _QueueTransaction.read(
+        this,
+        txn,
+        def,
+        nowDate,
+        exceptJobId: jobId,
+      );
+      if (_isInterrupted(def, job, nowDate)) {
+        q.requeueJob(job);
+      }
+      q.write();
+      return job;
     });
   }
 
@@ -694,18 +719,36 @@ Duration _maxQueued(TkCmsJobQueueDef def) {
 }
 
 /// True when no runner will end [job]: running for longer than the `timeout`
-/// of [def] (its runner killed), or queued for longer than [_maxQueued] (its
-/// task lost or never dispatched, its retry never coming).
+/// of [def] (its runner killed) on its last attempt, or queued for longer
+/// than [_maxQueued] (its task lost or never dispatched, its retry never
+/// coming, whether it was seen killed before or not).
 bool _isLost(TkCmsJobQueueDef def, TkCmsFsJob job, DateTime nowDate) =>
     switch (job.statusValue) {
-      TkCmsJobStatus.running => _isStale(def, job.startedAt.v, nowDate),
-      // Started: it waits for its retry since then.
-      TkCmsJobStatus.queued => _isBefore(
-        job.startedAt.v ?? job.createdAt.v,
-        nowDate.subtract(_maxQueued(def)),
-      ),
+      TkCmsJobStatus.running =>
+        _isStale(def, job.startedAt.v, nowDate) &&
+            (!_hasAttemptLeft(def, job) || _isOverdue(def, job, nowDate)),
+      TkCmsJobStatus.queued => _isOverdue(def, job, nowDate),
       _ => false,
     };
+
+/// True when the runner of [job] was killed (running for longer than the
+/// `timeout` of [def]) and its retry is still to come: it waits in line for
+/// it, not `failed`.
+bool _isInterrupted(TkCmsJobQueueDef def, TkCmsFsJob job, DateTime nowDate) =>
+    job.statusValue == TkCmsJobStatus.running &&
+    _isStale(def, job.startedAt.v, nowDate) &&
+    !_isLost(def, job, nowDate);
+
+bool _hasAttemptLeft(TkCmsJobQueueDef def, TkCmsFsJob job) =>
+    (job.attempt.v ?? 0) < def.maxAttempts;
+
+/// True when [job] was created, or last started (it waits for its retry
+/// since then), more than [_maxQueued] ago.
+bool _isOverdue(TkCmsJobQueueDef def, TkCmsFsJob job, DateTime nowDate) =>
+    _isBefore(
+      job.startedAt.v ?? job.createdAt.v,
+      nowDate.subtract(_maxQueued(def)),
+    );
 
 void _log(String message) {
   // ignore: avoid_print
@@ -741,7 +784,8 @@ TkCmsJobException _fileNotFound(String name) =>
 
 /// One transaction on the lists of a queue: [read] its state and its stale
 /// running jobs (every read before the first write), change the lists,
-/// end jobs, then [write] (the stale jobs `failed` [tkCmsJobErrorTimeout]).
+/// end jobs, then [write] (the stale jobs back in line for their retry, or
+/// `failed` [tkCmsJobErrorTimeout] on their last attempt).
 class _QueueTransaction {
   final TkCmsJobService service;
   final CvFirestoreTransaction txn;
@@ -811,6 +855,18 @@ class _QueueTransaction {
     }
   }
 
+  /// Puts [job] back in line until its retry (written, last in `waiting`,
+  /// out of `running`).
+  void requeueJob(TkCmsFsJob job) {
+    final jobId = job.id;
+    job
+      ..status.v = TkCmsJobStatus.queued.name
+      ..progress.clear();
+    remove(jobId);
+    addWaiting(jobId);
+    txn.refSet(service.paths.job(jobId), job);
+  }
+
   void foldDuration(int durationMs) {
     final count = (state.durationCount.v ?? 0) + 1;
     state
@@ -856,10 +912,13 @@ class _QueueTransaction {
     }
   }
 
-  /// Fails the stale jobs, then writes the state when it changed.
+  /// Puts the stale jobs back in line, or fails those on their last attempt,
+  /// then writes the state when it changed.
   void write() {
     for (final job in staleJobs) {
-      if (job.exists && job.statusValue == TkCmsJobStatus.running) {
+      if (job.exists && _isInterrupted(def, job, nowDate)) {
+        requeueJob(job);
+      } else if (job.exists && job.statusValue == TkCmsJobStatus.running) {
         endJob(job, TkCmsJobStatus.failed, errorCode: tkCmsJobErrorTimeout);
       } else {
         remove(job.id);

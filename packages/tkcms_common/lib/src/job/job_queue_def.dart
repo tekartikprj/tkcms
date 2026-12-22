@@ -16,7 +16,8 @@ class TkCmsJobQueueDef {
   /// The duration assumed until a first job is done, in milliseconds.
   final int defaultDurationMs;
 
-  /// A running job older than this is considered lost.
+  /// A running job older than this is considered lost: back in line for its
+  /// retry while it has attempts left ([maxAttempts]), failed otherwise.
   final Duration timeout;
 
   /// How long an ended job is kept before it is cleaned.

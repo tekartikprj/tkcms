@@ -27,6 +27,22 @@ bool _isPermissionDenied(Object e) {
   return e.toString().contains('/${FirestoreErrorCode.permissionDenied}]');
 }
 
+/// Deletes what is kept about the entity [entityId] out of its document (the
+/// answers to its forms...), before its purge.
+typedef TkCmsEntityPurgeCallback = Future<void> Function(String entityId);
+
+extension on TkCmsEditedFsUserAccess {
+  /// The name and the email of [account], those there kept without them.
+  void _setAccount(TkCmsUserAccount? account) {
+    if (account?.name case var accountName?) {
+      name.v = accountName;
+    }
+    if (account?.email case var accountEmail?) {
+      email.v = accountEmail;
+    }
+  }
+}
+
 /// Entity access service.
 class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
     implements TkCmsFirestoreDatabaseServiceEntityAccessor<TFsEntity> {
@@ -443,11 +459,15 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   ///
   /// [email] is the accepting user email, it must match the invite email when
   /// the invite targets a given email (see [createInviteEntity]).
+  ///
+  /// [account] (known by the server only) is stored in the access, the one
+  /// already there kept without it.
   Future<void> acceptInviteEntity({
     required String userId,
     required String inviteId,
     required String entityId,
     String? email,
+    TkCmsUserAccount? account,
   }) async {
     var userEmail = tkCmsNormalizeInviteEmail(email);
     return await firestore.cvRunTransaction((txn) async {
@@ -482,11 +502,16 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
       TkCmsFsUserAccess entityUserAccess;
       if (inviteCode == null) {
         /// Get the access
-        var entityUserAccessRef = _entityUserAccessDoc(entityId, userId);
-        entityUserAccess = await txn.refGet(entityUserAccessRef);
+        var editedUserAccess = await _txnGetEditedUserAccess(
+          txn,
+          entityId,
+          userId,
+        );
         // Its rights and roles added, none lost.
-        entityUserAccess.mergeAccessFrom(inviteUserAccess);
+        editedUserAccess.mergeAccessFrom(inviteUserAccess);
+        entityUserAccess = editedUserAccess.._setAccount(account);
       } else {
+        // Standalone (no backend): what the rules let a client write.
         entityUserAccess = TkCmsFsUserAccess()
           ..copyAccessFrom(inviteUserAccess);
       }
@@ -498,14 +523,29 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
     });
   }
 
-  /// Make the user join the entity
+  /// The access of [userId] with its name and its email, kept when it is
+  /// written again.
+  Future<TkCmsEditedFsUserAccess> _txnGetEditedUserAccess(
+    CvFirestoreTransaction txn,
+    String entityId,
+    String userId,
+  ) => txn.refGet(
+    _entityUserAccessDoc(entityId, userId).cast<TkCmsEditedFsUserAccess>(),
+  );
+
+  /// Make the user join the entity, its [account] (known by the server
+  /// only) stored in the access.
   Future<void> joinEntity({
     required String userId,
     required String entityId,
     required TkCmsFsUserAccess userAccess,
+    TkCmsUserAccount? account,
   }) async {
     return await firestore.cvRunTransaction((txn) async {
-      var entityUserAccess = TkCmsFsUserAccess()..copyAccessFrom(userAccess);
+      var entityUserAccess = account == null
+          ? TkCmsFsUserAccess()
+          : (TkCmsEditedFsUserAccess().._setAccount(account));
+      entityUserAccess.copyAccessFrom(userAccess);
       txnSetEntityUserAccess(txn, entityId, userId, entityUserAccess);
     });
   }
@@ -653,12 +693,14 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   /// server, is responsible for the verification), it must match the invite
   /// email. The granted access is merged into the existing access of the
   /// user, if any (read, write and admin are or-ed, the roles of both kept,
-  /// see `mergeAccessFrom`). The invite is kept with
-  /// the status [tkCmsEmailInviteStatusAccepted] until the cron sweeps it.
+  /// see `mergeAccessFrom`), with its [account] when given. The invite is
+  /// kept with the status [tkCmsEmailInviteStatusAccepted] until the cron
+  /// sweeps it.
   Future<void> acceptEmailInviteEntity({
     required String userId,
     required String email,
     required String inviteId,
+    TkCmsUserAccount? account,
   }) async {
     var userEmail = tkCmsNormalizeInviteEmail(email);
     if (userEmail == null) {
@@ -667,7 +709,7 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
     await firestore.cvRunTransaction((txn) async {
       var inviteRef = fsEmailInviteRef(inviteId);
       var invite = await _txnGetPendingEmailInvite(txn, inviteRef, userEmail);
-      await _txnAcceptEmailInvite(txn, invite, userId);
+      await _txnAcceptEmailInvite(txn, invite, userId, account);
     });
   }
 
@@ -676,17 +718,18 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
     CvFirestoreTransaction txn,
     TkCmsFsEmailInvite<TFsEntity> invite,
     String userId,
+    TkCmsUserAccount? account,
   ) async {
     var inviteRef = fsEmailInviteRef(invite.id);
     var entityId = invite.entityId.v!;
     var inviteUserAccess = invite.userAccess.v!;
 
-    var entityUserAccess = await txn.refGet(
-      _entityUserAccessDoc(entityId, userId),
-    );
+    var entityUserAccess = await _txnGetEditedUserAccess(txn, entityId, userId);
     // Its rights and roles added, none lost.
     entityUserAccess.mergeAccessFrom(inviteUserAccess);
-    entityUserAccess.inviteId.v = invite.id;
+    entityUserAccess
+      .._setAccount(account)
+      ..inviteId.v = invite.id;
     txnSetEntityUserAccess(txn, entityId, userId, entityUserAccess);
 
     invite
@@ -704,7 +747,8 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   ///
   /// [email] is the verified email of the user (the caller, the server, is
   /// responsible for the verification: anyone can open an account with
-  /// someone else's email). Only the invites to [entityId] when given.
+  /// someone else's email). Only the invites to [entityId] when given. Its
+  /// [account], when given, is stored in the accesses.
   ///
   /// Returns the invites applied, now accepted; empty most of the time. One
   /// closed or deleted meanwhile (the app opened twice) is left out.
@@ -712,6 +756,7 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
     required String userId,
     required String email,
     String? entityId,
+    TkCmsUserAccount? account,
   }) async {
     var userEmail = tkCmsNormalizeInviteEmail(email);
     if (userEmail == null) {
@@ -736,7 +781,7 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
             invite.email.v != userEmail) {
           return null;
         }
-        await _txnAcceptEmailInvite(txn, invite, userId);
+        await _txnAcceptEmailInvite(txn, invite, userId, account);
         return invite;
       });
       if (invite != null) {
@@ -848,11 +893,15 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   ///
   /// [entityId], when set, must be a valid document id
   /// ([tkCmsIsValidDocumentId], never a path): an [ArgumentError] otherwise.
+  ///
+  /// [account], the one of [userId] (known by the server only), is stored in
+  /// its access.
   Future<String> createEntity({
     required String? userId,
     required TFsEntity entity,
     String? entityId,
     String Function()? customIdGenerator,
+    TkCmsUserAccount? account,
   }) async {
     if (entityId != null) {
       tkCmsCheckDocumentId(entityId, 'entityId');
@@ -877,7 +926,10 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
 
       var entityRef = _entityCollection.doc(newEntityId);
       if (userId != null) {
-        var entityUserAccess = TkCmsFsUserAccess()
+        var entityUserAccess = account == null
+            ? TkCmsFsUserAccess()
+            : (TkCmsEditedFsUserAccess().._setAccount(account));
+        entityUserAccess
           ..admin.v = true
           ..fixAccess();
 
@@ -929,10 +981,12 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   /// Moves every access of [fromUserId] to the entities of this type to
   /// [toUserId], both sides: what a merged user hands to its account. An
   /// access [toUserId] already has to an entity is kept. Returns the ids of
-  /// the entities moved.
+  /// the entities moved. [account], the one of [toUserId] (known by the
+  /// server only), is stored in the accesses moved.
   Future<List<String>> moveUserAccesses({
     required String fromUserId,
     required String toUserId,
+    TkCmsUserAccount? account,
   }) async {
     var accesses = await fsUserEntityAccessCollectionRef(
       fromUserId,
@@ -953,7 +1007,9 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
             txn,
             entityId,
             toUserId,
-            TkCmsFsUserAccess()
+            (account == null
+                  ? TkCmsFsUserAccess()
+                  : (TkCmsEditedFsUserAccess().._setAccount(account)))
               ..copyFrom(access.exists ? access : userSideAccess),
           );
         }
@@ -1021,12 +1077,22 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   /// Delete our userId last
   /// if userId != null, delete users last
   /// if force = true, ignore deleted state
+  ///
+  /// [beforePurge] deletes what is kept about the entity out of its
+  /// document: called once the entity may be purged, before anything is
+  /// deleted, so that a purge it fails (it throws) is done by the next one.
   Future<void> purgeEntity(
     String entityId, {
     String? userId,
     bool? force,
+    TkCmsEntityPurgeCallback? beforePurge,
   }) async {
-    await rootPurgeEntity(entityId, userId: userId, force: force);
+    await rootPurgeEntity(
+      entityId,
+      userId: userId,
+      force: force,
+      beforePurge: beforePurge,
+    );
   }
 
   /// Delete our userId last
@@ -1039,10 +1105,13 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   /// Delete our userId last
   /// if userId != null, delete users last
   /// if force = true, ignore deleted state
+  ///
+  /// [beforePurge]: see [purgeEntity].
   Future<void> rootPurgeEntity(
     String entityId, {
     String? userId,
     bool? force,
+    TkCmsEntityPurgeCallback? beforePurge,
   }) async {
     force ??= false;
     var entityRef = _entityCollection.doc(
@@ -1057,6 +1126,7 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
         throw ArgumentError('$_entityName $entityId not deleted');
       }
     }
+    await beforePurge?.call(entityId);
     var entityUserAccessCrollRef = _entityUserAccessColl(entityId);
     var query = entityUserAccessCrollRef.query().orderById().limit(20);
     void txnDeleteUserAccess(CvFirestoreTransaction txn, String userId) {
@@ -1175,8 +1245,11 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   }
 
   // Admin only, 1 day ago
-  /// Purge all deleted entities.
-  Future<void> purgeDeletedEntities() async {
+  /// Purge all deleted entities, [beforePurge] called for each one, see
+  /// [purgeEntity].
+  Future<void> purgeDeletedEntities({
+    TkCmsEntityPurgeCallback? beforePurge,
+  }) async {
     // var now = Timestamp.now().millisecondsSinceEpoch - 30 * 24 * 3600 * 1000;
     var now = Timestamp.fromMillisecondsSinceEpoch(
       Timestamp.now().millisecondsSinceEpoch - 1000 * 60 * 60 * 24,
@@ -1191,7 +1264,7 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
         break;
       }
       for (var entity in entities) {
-        await purgeEntity(entity.id);
+        await purgeEntity(entity.id, beforePurge: beforePurge);
       }
     }
   }

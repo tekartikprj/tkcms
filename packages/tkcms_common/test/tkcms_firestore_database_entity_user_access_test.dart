@@ -347,6 +347,132 @@ void main() {
       isFalse,
     );
   });
+  test('purge: what is kept out of the entity is told first', () async {
+    Future<String> create(String name) =>
+        db.createEntity(userId: 'user1', entity: TestFsEntity()..name.v = name);
+    var purged = <String>[];
+    Future<void> beforePurge(String entityId) async {
+      // Still there.
+      var entity = await db.fsEntityRef(entityId).get(firestore);
+      expect(entity.exists, isTrue);
+      purged.add(entityId);
+    }
+
+    var alive = await create('alive');
+    await expectLater(
+      db.purgeEntity(alive, userId: 'user1', beforePurge: beforePurge),
+      throwsArgumentError,
+    );
+    expect(purged, isEmpty);
+
+    var deleted = await create('deleted');
+    await db.rootMarkAsDeleted(deleted);
+    // It throws: nothing purged, the next purge does it.
+    await expectLater(
+      db.purgeEntity(
+        deleted,
+        userId: 'user1',
+        beforePurge: (_) async => throw StateError('not now'),
+      ),
+      throwsStateError,
+    );
+    expect((await db.fsEntityRef(deleted).get(firestore)).exists, isTrue);
+    await db.purgeEntity(deleted, userId: 'user1', beforePurge: beforePurge);
+    expect(purged, [deleted]);
+    expect((await db.fsEntityRef(deleted).get(firestore)).exists, isFalse);
+
+    // The cron: the ones deleted more than a day ago.
+    var old = await create('old');
+    await db.rootMarkAsDeleted(old);
+    await db.fsEntityRef(old).raw(firestore).update({
+      tkCmsFsEntityModel.deletedTimestamp.name:
+          Timestamp.fromMillisecondsSinceEpoch(1000),
+    });
+    var recent = await create('recent');
+    await db.rootMarkAsDeleted(recent);
+    purged.clear();
+    await db.purgeDeletedEntities(beforePurge: beforePurge);
+    expect(purged, [old]);
+    expect((await db.fsEntityRef(old).get(firestore)).exists, isFalse);
+    expect((await db.fsEntityRef(recent).get(firestore)).exists, isTrue);
+  });
+
+  test('the account of a member is kept in its access', () async {
+    Future<(String?, String?)> accountOf(String entityId, String userId) async {
+      var access = await db
+          .fsEntityUserAccessRef(entityId, userId)
+          .cast<TkCmsEditedFsUserAccess>()
+          .get(firestore);
+      expect(access.exists, isTrue);
+      return (access.name.v, access.email.v);
+    }
+
+    const owner = TkCmsUserAccount(name: 'Owner', email: 'owner@test.local');
+    const guest = TkCmsUserAccount(name: 'Guest', email: 'guest@test.local');
+    var entityId = await db.createEntity(
+      userId: 'user1',
+      entity: TestFsEntity()..name.v = 'e1',
+      account: owner,
+    );
+    expect(await accountOf(entityId, 'user1'), (owner.name, owner.email));
+    var entity = await db.fsEntityRef(entityId).get(firestore);
+
+    Future<String> invite() => db.createInviteEntity(
+      userId: 'user1',
+      entityId: entityId,
+      entity: entity,
+      userAccess: TkCmsCvUserAccess()
+        ..read.v = true
+        ..fixAccess(),
+    );
+    await db.acceptInviteEntity(
+      userId: 'user2',
+      inviteId: await invite(),
+      entityId: entityId,
+      account: guest,
+    );
+    expect(await accountOf(entityId, 'user2'), (guest.name, guest.email));
+    // Kept by another invite accepted without it (as by a client).
+    await db.acceptInviteEntity(
+      userId: 'user2',
+      inviteId: await invite(),
+      entityId: entityId,
+    );
+    expect(await accountOf(entityId, 'user2'), (guest.name, guest.email));
+
+    var emailInviteId = await db.createEmailInviteEntity(
+      userId: 'user1',
+      entityId: entityId,
+      email: 'three@test.local',
+      userAccess: TkCmsCvUserAccess()
+        ..read.v = true
+        ..fixAccess(),
+    );
+    await db.acceptEmailInviteEntity(
+      userId: 'user3',
+      email: 'three@test.local',
+      inviteId: emailInviteId,
+      account: const TkCmsUserAccount(name: 'Three', email: 'three@test.local'),
+    );
+    expect(await accountOf(entityId, 'user3'), ('Three', 'three@test.local'));
+
+    await db.joinEntity(
+      userId: 'user4',
+      entityId: entityId,
+      userAccess: TkCmsFsUserAccess()..read.v = true,
+      account: guest,
+    );
+    expect(await accountOf(entityId, 'user4'), (guest.name, guest.email));
+    // Both sides.
+    var userSide = await db.userGetEntityAccess(
+      userId: 'user4',
+      entityId: entityId,
+    );
+    expect(userSide.path, contains('user4'));
+    var userSideMap = (await userSide.ref.raw(firestore).get()).data;
+    expect(userSideMap['email'], guest.email);
+  });
+
   test('email invite', () async {
     var entity = TestFsEntity()
       ..name.v = 'e1'

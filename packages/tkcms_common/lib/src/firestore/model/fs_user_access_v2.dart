@@ -310,6 +310,23 @@ class TkCmsEditedFsUserAccess extends TkCmsFsUserAccess {
   CvFields get fields => [name, email, ...super.fields];
 }
 
+/// The name and the email of the account of a user, stored in its accesses
+/// ([TkCmsEditedFsUserAccess]) by the server when it joins an entity: what
+/// the admins of the entity read of a member.
+class TkCmsUserAccount {
+  /// The display name, null when it has none.
+  final String? name;
+
+  /// The email, null when it has none.
+  final String? email;
+
+  /// An account.
+  const TkCmsUserAccount({this.name, this.email});
+
+  @override
+  String toString() => 'TkCmsUserAccount($name, $email)';
+}
+
 /// User access on a given entity
 class TkCmsFsUserAccess extends CvFirestoreDocumentBase
     with TkCmsCvUserAccessMixin {
