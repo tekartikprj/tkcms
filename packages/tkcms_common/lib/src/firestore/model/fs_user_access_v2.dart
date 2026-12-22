@@ -197,6 +197,12 @@ class TkCmsFsEmailInvite<TFsEntity extends TkCmsFsEntity>
   /// When the invite was accepted or discarded.
   final closedTimestamp = CvField<Timestamp>('closedTimestamp');
 
+  /// True for a silent invite: nobody is told, the access is given as soon as
+  /// a user with this verified email signs in, without anything to accept
+  /// (`acceptSilentEmailInvites`). It waits until it is used or deleted.
+  /// Absent for an invite the user accepts or discards.
+  final silent = CvField<bool>('silent');
+
   @override
   CvFields get fields => [
     entityId,
@@ -207,6 +213,7 @@ class TkCmsFsEmailInvite<TFsEntity extends TkCmsFsEntity>
     status,
     acceptedUserId,
     closedTimestamp,
+    silent,
     ...timedMixinFields,
   ];
 }
@@ -219,6 +226,9 @@ extension TkCmsFsEmailInviteExt on TkCmsFsEmailInvite {
   /// True while waiting for the invitee.
   bool get isPending => status.v == tkCmsEmailInviteStatusPending;
 
+  /// True for an invite applied at sign in, with nothing to accept.
+  bool get isSilent => silent.v ?? false;
+
   /// The api side summary.
   TkCmsCvEmailInvite toCvEmailInvite() {
     var cvInvite = TkCmsCvEmailInvite()
@@ -229,6 +239,9 @@ extension TkCmsFsEmailInviteExt on TkCmsFsEmailInvite {
       ..status.v = status.v
       ..inviterUserId.v = inviterUserId.v
       ..timestamp.v = timestamp.v?.toIso8601String();
+    if (isSilent) {
+      cvInvite.silent.v = true;
+    }
     var access = userAccess.v;
     if (access != null) {
       cvInvite.copyAccessFrom(access);
@@ -260,6 +273,12 @@ class TkCmsCvEmailInvite extends CvModelBase with TkCmsCvUserAccessMixin {
   /// Creation time (ISO 8601).
   final timestamp = CvField<String>('timestamp');
 
+  /// True for an invite applied at sign in, with nothing to accept.
+  final silent = CvField<bool>('silent');
+
+  /// True for an invite applied at sign in, with nothing to accept.
+  bool get isSilent => silent.v ?? false;
+
   @override
   CvFields get fields => [
     inviteId,
@@ -269,6 +288,7 @@ class TkCmsCvEmailInvite extends CvModelBase with TkCmsCvUserAccessMixin {
     status,
     inviterUserId,
     timestamp,
+    silent,
     ...userAccessMixinFields,
   ];
 }

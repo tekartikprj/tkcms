@@ -413,6 +413,33 @@ void main() {
         ..read.v = true,
     );
   });
+  test('invite: only the roles its sender holds', () async {
+    var entity = TestFsEntity()..name.v = 'e1';
+    var entityId = await db.createEntity(userId: 'user1', entity: entity);
+    Future<String> invite(String userId, String? role) => db.createInviteEntity(
+      userId: userId,
+      entityId: entityId,
+      userAccess: TkCmsCvUserAccess()
+        ..read.v = true
+        ..role.setValue(role),
+      entity: entity,
+    );
+    // An admin: any role.
+    await db.acceptInviteEntity(
+      userId: 'user2',
+      inviteId: await invite('user1', 'some_role'),
+      entityId: entityId,
+    );
+    await invite('user2', null);
+    await invite('user2', 'some_role');
+    for (var role in ['other_role', 'some_role,other_role', roleSuperAdmin]) {
+      await expectLater(
+        () => invite('user2', role),
+        throwsA(isA<ArgumentError>()),
+        reason: role,
+      );
+    }
+  });
   test('invite without email', () async {
     var entity = TestFsEntity()..name.v = 'e1';
     var userId = 'user1';
@@ -528,6 +555,8 @@ void main() {
   group('email invite (addressed)', () {
     const owner = 'owner';
     const invitedEmail = 'invited@test.local';
+    // Its own: the tests share the invites of an email.
+    const silentEmail = 'silent@test.local';
     late TestFsEntity entity;
     late String entityId;
 
@@ -541,13 +570,106 @@ void main() {
       String userId = owner,
       TkCmsCvUserAccess? userAccess,
       bool skipAccessCheck = false,
+      bool silent = false,
     }) => db.createEmailInviteEntity(
       userId: userId,
       entityId: entityId,
       email: email,
       userAccess: userAccess ?? (TkCmsCvUserAccess()..read.v = true),
       skipAccessCheck: skipAccessCheck,
+      silent: silent,
     );
+
+    test('silent: applied at sign in', () async {
+      Future<TkCmsFsUserAccess> accessOf(String userId) =>
+          db.fsEntityUserAccessRef(entityId, userId).get(firestore);
+
+      var inviteId = await invite(
+        ' Silent@Test.Local ',
+        userAccess: TkCmsCvUserAccess()
+          ..write.v = true
+          ..role.v = 'uploader',
+        silent: true,
+      );
+      // One to accept, to another entity.
+      var otherEntityId = await db.createEntity(
+        userId: owner,
+        entity: TestFsEntity()..name.v = 'e2',
+      );
+      var otherInviteId = await db.createEmailInviteEntity(
+        userId: owner,
+        entityId: otherEntityId,
+        email: silentEmail,
+        userAccess: TkCmsCvUserAccess()..read.v = true,
+      );
+      var fsInvite = await db.fsEmailInviteRef(inviteId).get(firestore);
+      expect(fsInvite.isSilent, isTrue);
+      expect(fsInvite.toCvEmailInvite().isSilent, isTrue);
+      expect(
+        (await db.fsEmailInviteRef(otherInviteId).get(firestore)).isSilent,
+        isFalse,
+      );
+
+      // Someone else, another entity, no email: nothing.
+      for (var (email, onlyEntityId) in [
+        ('other@test.local', null),
+        (silentEmail, otherEntityId),
+        (' ', null),
+      ]) {
+        expect(
+          await db.acceptSilentEmailInvites(
+            userId: 'user2',
+            email: email,
+            entityId: onlyEntityId,
+          ),
+          isEmpty,
+        );
+      }
+      expect((await accessOf('user2')).exists, isFalse);
+
+      // Twice at once, as an app opened in two tabs: applied once.
+      var accepted = await Future.wait([
+        for (var i = 0; i < 2; i++)
+          db.acceptSilentEmailInvites(
+            userId: 'user2',
+            email: 'SILENT@test.local',
+          ),
+      ]);
+      expect(accepted.expand((list) => list).map((e) => e.id), [inviteId]);
+      var access = await accessOf('user2');
+      expect(access.isWrite, isTrue);
+      expect(access.isAdmin, isFalse);
+      expect(access.roles, ['uploader']);
+      expect(access.inviteId.v, inviteId);
+      fsInvite = await db.fsEmailInviteRef(inviteId).get(firestore);
+      expect(fsInvite.status.v, tkCmsEmailInviteStatusAccepted);
+      expect(fsInvite.acceptedUserId.v, 'user2');
+      expect(fsInvite.closedTimestamp.v, isNotNull);
+
+      // The other one still waits for its answer.
+      expect(
+        (await db.listEmailInvites(
+          silentEmail,
+          status: tkCmsEmailInviteStatusPending,
+        )).map((e) => e.id),
+        [otherInviteId],
+      );
+    });
+
+    test('silent: the last invite decides, a deleted one is gone', () async {
+      var inviteId = await invite(silentEmail, silent: true);
+      expect(await invite(silentEmail), inviteId);
+      Future<int> accept() async => (await db.acceptSilentEmailInvites(
+        userId: 'user2',
+        email: silentEmail,
+      )).length;
+      expect(await accept(), 0);
+      expect(await invite(silentEmail, silent: true), inviteId);
+      await db.deleteEmailInviteEntity(inviteId: inviteId, entityId: entityId);
+      expect(await accept(), 0);
+      await invite(silentEmail, silent: true);
+      expect(await accept(), 1);
+    });
 
     test('create, list, upsert', () async {
       // Deliberately not normalized.
@@ -954,6 +1076,11 @@ void main() {
         'pending_old',
         age: tkCmsEmailInviteExpirationDefault + minute,
       );
+      // Nobody was told about it: it waits.
+      var silentOld = newInvite(
+        'silent_old',
+        age: tkCmsEmailInviteExpirationDefault + minute,
+      )..silent.v = true;
       // Older than the pending cutoff but closed recently: it stays.
       var acceptedRecent = newInvite(
         'accepted_recent',
@@ -970,16 +1097,17 @@ void main() {
       await firestore.cvRunTransaction((txn) {
         txn.cvSet(pendingRecent);
         txn.cvSet(pendingOld);
+        txn.cvSet(silentOld);
         txn.cvSet(acceptedRecent);
         txn.cvSet(discardedOld);
       });
-      expect((await db.listEntityEmailInvites(entityId)).length, 4);
+      expect((await db.listEntityEmailInvites(entityId)).length, 5);
 
       // Through the shared cron entry point.
       await db.deleteOldInvites();
       expect(
         (await db.listEntityEmailInvites(entityId)).map((e) => e.id).toSet(),
-        {'pending_recent', 'accepted_recent'},
+        {'pending_recent', 'silent_old', 'accepted_recent'},
       );
     });
   });

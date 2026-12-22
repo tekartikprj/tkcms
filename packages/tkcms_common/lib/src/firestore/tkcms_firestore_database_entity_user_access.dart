@@ -289,7 +289,8 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
 
   /// Check that [userId], with [entityUserAccess] on the entity, can create
   /// an invite granting [userAccess]: read, then write, then admin, each
-  /// needs the same access (no escalation).
+  /// needs the same access, a role needs it too, or an admin of the entity
+  /// (no escalation: anyone may accept their own invite).
   void _checkInviteUserAccess(
     String userId,
     TkCmsFsUserAccess entityUserAccess,
@@ -317,6 +318,15 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
       }
     } else {
       throw ArgumentError('At least read access required');
+    }
+    if (!entityUserAccess.isAdmin) {
+      for (var role in userAccess.roles) {
+        if (role.isNotEmpty && !entityUserAccess.hasRole(role)) {
+          throw ArgumentError(
+            'User $userId not allowed to create an invite with the role $role',
+          );
+        }
+      }
     }
   }
 
@@ -530,12 +540,18 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   /// updates the access, the inviter and the timestamp of the pending invite
   /// and returns its id. Throws when the entity does not exist or is deleted,
   /// or when it already has [maxPendingEmailInvitesPerEntity] pending invites.
+  ///
+  /// A [silent] invite has nothing to accept: [acceptSilentEmailInvites]
+  /// gives its access when the user signs in, and it does not expire. The
+  /// last call decides for an email invited twice. The caller, the server,
+  /// keeps them to the app admins.
   Future<String> createEmailInviteEntity({
     required String userId,
     required String entityId,
     required String email,
     required TkCmsCvUserAccess userAccess,
     bool skipAccessCheck = false,
+    bool silent = false,
   }) async {
     var inviteEmail = tkCmsNormalizeInviteEmail(email);
     if (inviteEmail == null) {
@@ -600,6 +616,9 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
         ..email.v = inviteEmail
         ..inviterUserId.v = userId
         ..status.v = tkCmsEmailInviteStatusPending;
+      if (silent) {
+        invite.silent.v = true;
+      }
       txn.refSetMap(inviteRef, invite.toMapWithServerTimestamp());
       return inviteId;
     });
@@ -648,25 +667,83 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
     await firestore.cvRunTransaction((txn) async {
       var inviteRef = fsEmailInviteRef(inviteId);
       var invite = await _txnGetPendingEmailInvite(txn, inviteRef, userEmail);
-      var entityId = invite.entityId.v!;
-      var inviteUserAccess = invite.userAccess.v!;
-
-      var entityUserAccess = await txn.refGet(
-        _entityUserAccessDoc(entityId, userId),
-      );
-      // Its rights and roles added, none lost.
-      entityUserAccess.mergeAccessFrom(inviteUserAccess);
-      entityUserAccess.inviteId.v = inviteId;
-      txnSetEntityUserAccess(txn, entityId, userId, entityUserAccess);
-
-      invite
-        ..status.v = tkCmsEmailInviteStatusAccepted
-        ..acceptedUserId.v = userId;
-      txn.refSetMap(
-        inviteRef,
-        invite.toMap()..withServerTimestamp(invite.closedTimestamp),
-      );
+      await _txnAcceptEmailInvite(txn, invite, userId);
     });
+  }
+
+  /// Gives [userId] the access of the pending [invite] and closes it.
+  Future<void> _txnAcceptEmailInvite(
+    CvFirestoreTransaction txn,
+    TkCmsFsEmailInvite<TFsEntity> invite,
+    String userId,
+  ) async {
+    var inviteRef = fsEmailInviteRef(invite.id);
+    var entityId = invite.entityId.v!;
+    var inviteUserAccess = invite.userAccess.v!;
+
+    var entityUserAccess = await txn.refGet(
+      _entityUserAccessDoc(entityId, userId),
+    );
+    // Its rights and roles added, none lost.
+    entityUserAccess.mergeAccessFrom(inviteUserAccess);
+    entityUserAccess.inviteId.v = invite.id;
+    txnSetEntityUserAccess(txn, entityId, userId, entityUserAccess);
+
+    invite
+      ..status.v = tkCmsEmailInviteStatusAccepted
+      ..acceptedUserId.v = userId;
+    txn.refSetMap(
+      inviteRef,
+      invite.toMap()..withServerTimestamp(invite.closedTimestamp),
+    );
+  }
+
+  /// Applies the pending silent invites addressed to [email]: [userId] gets
+  /// their access, as with [acceptEmailInviteEntity]. To call when a user
+  /// signs in.
+  ///
+  /// [email] is the verified email of the user (the caller, the server, is
+  /// responsible for the verification: anyone can open an account with
+  /// someone else's email). Only the invites to [entityId] when given.
+  ///
+  /// Returns the invites applied, now accepted; empty most of the time. One
+  /// closed or deleted meanwhile (the app opened twice) is left out.
+  Future<List<TkCmsFsEmailInvite<TFsEntity>>> acceptSilentEmailInvites({
+    required String userId,
+    required String email,
+    String? entityId,
+  }) async {
+    var userEmail = tkCmsNormalizeInviteEmail(email);
+    if (userEmail == null) {
+      return [];
+    }
+    var pendingInvites = await listEmailInvites(
+      userEmail,
+      status: tkCmsEmailInviteStatusPending,
+    );
+    var accepted = <TkCmsFsEmailInvite<TFsEntity>>[];
+    for (var pending in pendingInvites) {
+      if (!pending.isSilent ||
+          (entityId != null && pending.entityId.v != entityId)) {
+        continue;
+      }
+      var invite = await firestore.cvRunTransaction((txn) async {
+        // As it is now: changed since the query?
+        var invite = await txn.refGet(fsEmailInviteRef(pending.id));
+        if (!invite.exists ||
+            !invite.isPending ||
+            !invite.isSilent ||
+            invite.email.v != userEmail) {
+          return null;
+        }
+        await _txnAcceptEmailInvite(txn, invite, userId);
+        return invite;
+      });
+      if (invite != null) {
+        accepted.add(invite);
+      }
+    }
+    return accepted;
   }
 
   /// Discard an email invite: the invitee refuses it, no access is granted.
@@ -1170,7 +1247,8 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   // Admin only
   /// Delete old email invites: the pending ones older than
   /// [tkCmsEmailInviteExpirationDefault], the accepted or discarded ones
-  /// closed more than [tkCmsEmailInviteClosedExpirationDefault] ago.
+  /// closed more than [tkCmsEmailInviteClosedExpirationDefault] ago. A
+  /// pending silent invite stays: the user was not told to hurry.
   Future<void> deleteOldEmailInvites() async {
     var now = Timestamp.now();
     await _deleteEmailInvitesBefore(
@@ -1178,7 +1256,7 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
       timestampOf: (invite) => invite.timestamp.v,
       before: now.substractDuration(tkCmsEmailInviteExpirationDefault),
       // A closed invite that old waits for its closed cutoff.
-      where: (invite) => invite.isPending,
+      where: (invite) => invite.isPending && !invite.isSilent,
     );
     await _deleteEmailInvitesBefore(
       fieldName: tkCmsFsEmailInviteModel.closedTimestamp.name,
