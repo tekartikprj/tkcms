@@ -8,6 +8,13 @@ import 'job_service.dart';
 /// [apiCommandJobFileGet], [apiCommandJobCancel]) from its [jobService]:
 /// its `onCommand` tries [onJobCommand] first.
 ///
+/// The job id is the only key: a job has no owner and these commands check
+/// no caller, whoever holds the id (random, told to the creator of the job
+/// only) reads the job and its files, input ones included, and cancels it.
+/// An app whose files are private adds its own check before calling
+/// [onJobCommand]: the signed in user, against an owner it keeps with the
+/// job (in its `input` for instance).
+///
 /// The commands are not declared in the command catalog of the server.
 mixin TkCmsJobServerAppMixin on TkCmsServerAppV2 {
   /// The jobs of the server.

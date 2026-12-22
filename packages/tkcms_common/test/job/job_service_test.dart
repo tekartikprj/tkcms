@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:tekartik_firebase_firestore/firestore_logger.dart';
@@ -85,6 +86,13 @@ void main() {
         (type: type, path: path),
   ];
   bool isFilePath(String path) => path.contains('/file/');
+
+  /// How long a job of [def] may be queued: a full line, each job for the
+  /// whole timeout, its own attempts, and 10 minutes.
+  Duration maxQueued(TkCmsJobQueueDef def) =>
+      def.timeout *
+          ((def.maxWaiting / def.concurrency).ceil() + def.maxAttempts + 1) +
+      const Duration(minutes: 10);
 
   test('queueDef', () {
     expect(service.queueDef('q'), same(def));
@@ -725,11 +733,10 @@ void main() {
   });
 
   test('cleanupExpired fails a job queued for too long', () async {
-    // Its task never dispatched: queued past timeout x maxAttempts + 10 min.
+    // Its task never dispatched: queued for more than a full line takes.
+    expect(maxQueued(def), const Duration(hours: 2, minutes: 10));
     final lost = await service.create(def, files: {'in1': _file(10)});
-    final maxQueued =
-        def.timeout * def.maxAttempts + const Duration(minutes: 10);
-    now = now.add(maxQueued);
+    now = now.add(maxQueued(def));
     final young = await service.create(def, files: {'in1': _file(10)});
     expect(await service.cleanupExpired(), 0);
     expect((await readJob(lost.jobId)).statusValue, TkCmsJobStatus.queued);
@@ -760,13 +767,226 @@ void main() {
       service.create(small),
       throwsA(_jobException(tkCmsJobErrorQueueFull)),
     );
-    now = now.add(
-      small.timeout * small.maxAttempts + const Duration(minutes: 11),
-    );
+    now = now.add(maxQueued(small) + const Duration(minutes: 1));
     await service.cleanupExpired();
     expect((await readState()).waiting.v, isEmpty);
     // The line is open again.
     await service.create(small);
+  });
+
+  test('cleanupExpired: a full line of long jobs is not lost', () async {
+    // 20 jobs of 4 minutes, one at a time, the cleanup every 15 minutes: the
+    // last one starts after 76 minutes.
+    final ids = [
+      for (var i = 0; i < def.maxWaiting; i++)
+        (await service.create(def, files: {'in1': _file(1)})).jobId,
+    ];
+    var nextCleanup = now.add(const Duration(minutes: 15));
+    for (final id in ids) {
+      if (!now.isBefore(nextCleanup)) {
+        await service.cleanupExpired();
+        nextCleanup = nextCleanup.add(const Duration(minutes: 15));
+      }
+      expect(await service.start(id, attempt: 1), isNotNull, reason: id);
+      expect(await fileExists(id, 'in1'), isTrue);
+      now = now.add(const Duration(minutes: 4));
+      expect(
+        await service.end(id, attempt: 1, status: TkCmsJobStatus.done),
+        isTrue,
+      );
+    }
+    expect((await readState()).durationCount.v, def.maxWaiting);
+  });
+
+  test('a job queued for too long: a concurrency counts the line', () async {
+    const wide = TkCmsJobQueueDef(id: 'q', concurrency: 8, maxWaiting: 20);
+    service = newService(queues: const [wide]);
+    expect(maxQueued(wide), const Duration(minutes: 45));
+    final info = await service.create(wide);
+    now = now.add(maxQueued(wide));
+    await service.cleanupExpired();
+    expect((await readJob(info.jobId)).statusValue, TkCmsJobStatus.queued);
+    now = now.add(const Duration(seconds: 1));
+    await service.cleanupExpired();
+    expect((await readJob(info.jobId)).statusValue, TkCmsJobStatus.failed);
+  });
+
+  test('requeue: a retry never coming ends the job', () async {
+    for (final byCleanup in [true, false]) {
+      final info = await service.create(def, files: {'in1': _file(10)});
+      final jobId = info.jobId;
+      // Started late, then back in line: it waits since its start.
+      now = now.add(const Duration(hours: 1));
+      await service.start(jobId, attempt: 1);
+      final startedAt = now;
+      expect(await service.requeue(jobId, attempt: 1), isTrue);
+      expect(await service.requeue(jobId, attempt: 1), isFalse);
+
+      now = startedAt.add(maxQueued(def));
+      await service.cleanupExpired();
+      expect((await service.get(jobId)).job.statusValue, TkCmsJobStatus.queued);
+
+      now = now.add(const Duration(seconds: 1));
+      if (byCleanup) {
+        await service.cleanupExpired();
+      } else {
+        // Polled, no cleanup scheduled.
+        final job = (await service.get(jobId)).job;
+        expect(job.statusValue, TkCmsJobStatus.failed);
+      }
+      final job = await readJob(jobId);
+      expect(job.statusValue, TkCmsJobStatus.failed);
+      expect(job.errorCode.v, tkCmsJobErrorTimeout);
+      expect(await fileExists(jobId, 'in1'), isFalse);
+      expect((await readState()).waiting.v, isEmpty);
+      expect(await service.start(jobId, attempt: 2), isNull);
+    }
+  });
+
+  test('requeue: only a running job of the same attempt', () async {
+    expect(await service.requeue('unknown', attempt: 1), isFalse);
+    expect(await service.requeue('a/b', attempt: 1), isFalse);
+    final jobId = (await service.create(def)).jobId;
+    expect(await service.requeue(jobId, attempt: 0), isFalse);
+    await service.start(jobId, attempt: 2);
+    expect(await service.requeue(jobId, attempt: 1), isFalse);
+    expect((await readJob(jobId)).statusValue, TkCmsJobStatus.running);
+    await service.end(jobId, attempt: 2, status: TkCmsJobStatus.done);
+    expect(await service.requeue(jobId, attempt: 2), isFalse);
+    expect((await readJob(jobId)).statusValue, TkCmsJobStatus.done);
+  });
+
+  test('the records of the version before requeue', () async {
+    // A job whose attempt threw was left running, a queued one had never
+    // started.
+    Future<void> store(String jobId, Map<String, Object?> data) =>
+        firestore.doc(paths.job(jobId).path).set({
+          'queueId': 'q',
+          'createdAt': ts(now),
+          'expiresAt': ts(now.add(def.maxLifetime)),
+          ...data,
+        });
+    await store('retried', {
+      'status': 'running',
+      'attempt': 1,
+      'startedAt': ts(now),
+    });
+    await store('waiting', {'status': 'queued', 'attempt': 0});
+    await firestore.doc(paths.queue('q').path).set({
+      'concurrency': 1,
+      'waiting': ['waiting'],
+      'running': {'retried': ts(now)},
+    });
+
+    now = now.add(const Duration(minutes: 1));
+    await service.cleanupExpired();
+    expect(
+      (await service.get('retried')).job.statusValue,
+      TkCmsJobStatus.running,
+    );
+    expect((await service.get('waiting')).estimate!.ahead, 0);
+    for (final (jobId, attempt) in [('retried', 2), ('waiting', 1)]) {
+      expect(await service.start(jobId, attempt: attempt), isNotNull);
+      expect(
+        await service.end(jobId, attempt: attempt, status: TkCmsJobStatus.done),
+        isTrue,
+      );
+    }
+    final state = await readState();
+    expect(state.waiting.v, isEmpty);
+    expect(state.running.v, isEmpty);
+
+    // Never dispatched: its age is the one of its creation.
+    await store('lost', {'status': 'queued', 'attempt': 0});
+    now = now.add(maxQueued(def) + const Duration(seconds: 1));
+    expect((await service.get('lost')).job.errorCode.v, tkCmsJobErrorTimeout);
+  });
+
+  test('cleanupExpired: a job ending meanwhile keeps its files', () async {
+    // Past its max lifetime, still running, its output just written.
+    final info = await service.create(def, files: {'in1': _file(10)});
+    final jobId = info.jobId;
+    now = now.add(def.maxLifetime + const Duration(seconds: 1));
+    await service.start(jobId, attempt: 1);
+    await service.writeFile(jobId, 'out1', _file(5), attempt: 1);
+
+    // Its end holds the transactions while the cleanup finds it expired.
+    // No queue known to this service: its first transaction is the delete.
+    final ending = Completer<void>();
+    final release = Completer<void>();
+    final end = firestore.runTransaction((txn) async {
+      final ref = firestore.doc(paths.job(jobId).path);
+      await txn.get(ref);
+      ending.complete();
+      await release.future;
+      txn.update(ref, {
+        'status': 'done',
+        'expiresAt': ts(now.add(def.retention)),
+      });
+    });
+    await ending.future;
+    final cleanup = newService(queues: const []).cleanupExpired();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    release.complete();
+    await end;
+    expect(await cleanup, 0);
+    expect((await readJob(jobId)).statusValue, TkCmsJobStatus.done);
+    expect(await fileExists(jobId, 'out1'), isTrue);
+
+    // Then deleted once its retention is over.
+    now = now.add(def.retention + const Duration(seconds: 1));
+    expect(await service.cleanupExpired(), 1);
+    expect((await readJob(jobId)).exists, isFalse);
+    expect(await fileExists(jobId, 'out1'), isFalse);
+  });
+
+  test('cleanupExpired: a running job expired is ended first', () async {
+    service = newService(
+      queues: [
+        const TkCmsJobQueueDef(id: 'q', deleteInputFilesWhenDone: false),
+      ],
+    );
+    final info = await service.create(
+      service.queueDef('q'),
+      files: {'in1': _file(10)},
+    );
+    final jobId = info.jobId;
+    now = now.add(def.maxLifetime + const Duration(seconds: 1));
+    await service.start(jobId, attempt: 1);
+    // The delete of its file is refused: the job is kept, ended.
+    final failingPath = paths.file(jobId, 'in1').path;
+    final logged = firestore;
+    firestore = FirestoreLogger(
+      firestore: (logged as FirestoreLogger).firestore,
+      options: FirestoreLoggerOptions.all(
+        read: false,
+        list: false,
+        log: (event) {
+          if (event.toString().startsWith('del $failingPath')) {
+            throw StateError('delete refused');
+          }
+        },
+      ),
+    );
+    service = newService();
+    expect(await service.cleanupExpired(), 0);
+    expect((await readJob(jobId)).statusValue, TkCmsJobStatus.failed);
+    expect((await readState()).running.v, isEmpty);
+    // Its runner can neither end it nor write a file.
+    expect(
+      await service.end(jobId, attempt: 1, status: TkCmsJobStatus.done),
+      isFalse,
+    );
+    await expectLater(
+      service.writeFile(jobId, 'out1', _file(5), attempt: 1),
+      throwsA(_jobException(tkCmsJobErrorNotRunning)),
+    );
+    // Still expired: the next run deletes it.
+    firestore = logged;
+    service = newService();
+    expect(await service.cleanupExpired(), 1);
+    expect((await readJob(jobId)).exists, isFalse);
+    expect(await fileExists(jobId, 'in1'), isFalse);
   });
 
   test('cleanupExpired: a waiting id without job leaves the line', () async {
@@ -828,7 +1048,7 @@ void main() {
   });
 
   test('a job never ended expires after its max lifetime', () async {
-    // Shorter than the time a job may stay queued (25 min by default): the
+    // Shorter than the time a job may stay queued (2 h 10 by default): the
     // job is deleted, not failed first.
     service = newService(
       queues: [

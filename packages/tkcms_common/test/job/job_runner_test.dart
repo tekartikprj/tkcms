@@ -69,6 +69,21 @@ Map<String, Object?> _taskData(String queueId, String jobId) => {
   tkCmsJobTaskJobIdKey: jobId,
 };
 
+/// A service whose [requeue] throws (firestore not reachable).
+class _RequeueFailingService extends TkCmsJobService {
+  _RequeueFailingService({
+    required super.firestore,
+    required super.appId,
+    required super.queues,
+    required super.taskQueue,
+    super.now,
+  });
+
+  @override
+  Future<bool> requeue(String jobId, {required int attempt}) async =>
+      throw StateError('requeue refused');
+}
+
 void main() {
   const def = TkCmsJobQueueDef(id: 'q');
   late Firestore firestore;
@@ -313,11 +328,11 @@ void main() {
     await tasks.waitForTasks();
 
     expect(handlerAttempts, [1, 2]);
-    // Attempt 1 rethrew, the job left running for the retry.
+    // Attempt 1 rethrew, the job back in line for the retry.
     expect(onTaskThrows, hasLength(1));
     final thrown = onTaskThrows.single;
     expect(thrown.error, isA<StateError>());
-    expect(thrown.status, TkCmsJobStatus.running);
+    expect(thrown.status, TkCmsJobStatus.queued);
     expect(thrown.attempt, 1);
     expect(tasks.taskErrors, isEmpty);
 
@@ -340,11 +355,11 @@ void main() {
     await tasks.waitForTasks();
 
     expect(handlerAttempts, [1, 2, 3]);
-    // Attempts 1 and 2 rethrew (job left running), attempt 3 completed.
+    // Attempts 1 and 2 rethrew (job back in line), attempt 3 completed.
     expect(onTaskThrows.map((thrown) => thrown.attempt), [1, 2]);
     expect(
       onTaskThrows.map((thrown) => thrown.status),
-      everyElement(TkCmsJobStatus.running),
+      everyElement(TkCmsJobStatus.queued),
     );
     expect(tasks.taskErrors, isEmpty);
 
@@ -374,6 +389,144 @@ void main() {
     expect(job.statusValue, TkCmsJobStatus.failed);
     expect(job.errorCode.v, 'model_busy');
     expect(job.errorMessage.v, 'Busy');
+  });
+
+  test('a job waiting for its retry behind the line is not lost', () async {
+    // The tasks are run by hand, in the order Cloud Tasks would take them:
+    // the retry goes after the tasks enqueued before it.
+    taskQueue.hold = true;
+    late String first;
+    var thrown = false;
+    handler = (context) async {
+      if (context.jobId == first && !thrown) {
+        thrown = true;
+        await context.setProgress(0.5);
+        now = now.add(const Duration(seconds: 2));
+        throw StateError('model unavailable');
+      }
+      now = now.add(const Duration(minutes: 2));
+      return result('attempt', context.attempt);
+    };
+    first = (await service.create(
+      def,
+      files: {
+        'in1': _file([1]),
+      },
+    )).jobId;
+    final others = [
+      for (var i = 0; i < 3; i++) (await service.create(def)).jobId,
+    ];
+    await expectLater(
+      runner.run(queueId: def.id, jobId: first, attempt: 1),
+      throwsStateError,
+    );
+
+    // Told as waiting, behind the three others.
+    var info = await service.get(first);
+    expect(info.job.statusValue, TkCmsJobStatus.queued);
+    expect(info.job.progress.v, isNull);
+    expect(info.job.attempt.v, 1);
+    expect(info.estimate!.ahead, 3);
+    expect((await readState()).waiting.v, [...others, first]);
+    expect((await readState()).running.v, isEmpty);
+
+    // 6 minutes, more than the timeout (5): polled, cleaned meanwhile.
+    for (final other in others) {
+      await runner.run(queueId: def.id, jobId: other, attempt: 1);
+      info = await service.get(first);
+      expect(info.job.statusValue, TkCmsJobStatus.queued);
+      await service.cleanupExpired();
+    }
+    expect(info.estimate!.ahead, 0);
+    expect((await service.readFile(first, 'in1')).bytes, [1]);
+
+    // The task of attempt 1 delivered again is not a retry.
+    await runner.run(queueId: def.id, jobId: first, attempt: 1);
+    expect((await readJob(first)).statusValue, TkCmsJobStatus.queued);
+
+    await runner.run(queueId: def.id, jobId: first, attempt: 2);
+    final job = await readJob(first);
+    expect(job.statusValue, TkCmsJobStatus.done);
+    expect(job.output.v, {'attempt': 2});
+    final state = await readState();
+    expect(state.waiting.v, isEmpty);
+    expect(state.running.v, isEmpty);
+    // Its duration is the one of its last attempt.
+    expect(state.avgDurationMs.v, const Duration(minutes: 2).inMilliseconds);
+  });
+
+  test('a late throw of an older attempt changes nothing', () async {
+    taskQueue.hold = true;
+    final jobId = (await service.create(def)).jobId;
+    final started1 = Completer<void>();
+    final release1 = Completer<void>();
+    late TkCmsFsJob while2;
+    late Future<void> first;
+    handler = (context) async {
+      if (context.attempt == 1) {
+        started1.complete();
+        await release1.future;
+        throw StateError('too late');
+      }
+      // Attempt 1 throws while attempt 2 runs.
+      release1.complete();
+      await expectLater(first, throwsStateError);
+      while2 = await readJob(jobId);
+      return result('attempt', 2);
+    };
+    first = runner.run(queueId: def.id, jobId: jobId, attempt: 1);
+    await started1.future;
+    await runner.run(queueId: def.id, jobId: jobId, attempt: 2);
+
+    expect(while2.statusValue, TkCmsJobStatus.running);
+    expect(while2.attempt.v, 2);
+    expect((await readJob(jobId)).statusValue, TkCmsJobStatus.done);
+    expect((await readState()).waiting.v, isEmpty);
+  });
+
+  test('canceled, then the attempt throws: still canceled', () async {
+    taskQueue.hold = true;
+    final jobId = (await service.create(def)).jobId;
+    handler = (context) async {
+      await service.cancel(context.jobId);
+      throw StateError('stopped');
+    };
+    await expectLater(
+      runner.run(queueId: def.id, jobId: jobId, attempt: 1),
+      throwsStateError,
+    );
+    expect((await readJob(jobId)).statusValue, TkCmsJobStatus.canceled);
+    expect((await readState()).waiting.v, isEmpty);
+    // The retry finds it ended.
+    await runner.run(queueId: def.id, jobId: jobId, attempt: 2);
+    expect(handlerAttempts, [1]);
+  });
+
+  test('not put back in line: the task is retried all the same', () async {
+    taskQueue.hold = true;
+    final failing = TkCmsJobRunner(
+      service: _RequeueFailingService(
+        firestore: firestore,
+        appId: 'app1',
+        queues: const [def],
+        taskQueue: (_) => taskQueue,
+        now: () => now,
+      ),
+      handlers: {
+        def.id: (context) async => context.attempt == 1
+            ? throw ArgumentError('of the handler')
+            : result('attempt', context.attempt),
+      },
+    );
+    final jobId = (await service.create(def)).jobId;
+    await expectLater(
+      failing.run(queueId: def.id, jobId: jobId, attempt: 1),
+      throwsArgumentError,
+    );
+    // Left running, as a job of the version before `requeue`.
+    expect((await readJob(jobId)).statusValue, TkCmsJobStatus.running);
+    await failing.run(queueId: def.id, jobId: jobId, attempt: 2);
+    expect((await readJob(jobId)).output.v, {'attempt': 2});
   });
 
   test('overlapping attempts end once', () async {

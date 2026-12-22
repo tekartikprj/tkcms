@@ -113,8 +113,8 @@ class TkCmsJobRunner {
   ///   attempt (the `maxAttempts` of the queue), ends the job `failed` with
   ///   the exception code and message ([tkCmsJobErrorFailed] and no message
   ///   for another error), and completes;
-  /// - any other throw is rethrown, for the task to be retried: the job
-  ///   stays `running` until the retry takes it again.
+  /// - any other throw is rethrown, for the task to be retried: the job is
+  ///   `queued` again until the retry takes it ([TkCmsJobService.requeue]).
   Future<void> run({
     required String queueId,
     required String jobId,
@@ -160,6 +160,7 @@ class TkCmsJobRunner {
         );
         return;
       }
+      await _requeue(jobId, attempt);
       rethrow;
     }
     await service.end(
@@ -168,6 +169,16 @@ class TkCmsJobRunner {
       status: TkCmsJobStatus.done,
       output: result.output,
     );
+  }
+
+  /// Puts the job back in line for its retry; when that throws the job is
+  /// left `running`, the retry takes it as well.
+  Future<void> _requeue(String jobId, int attempt) async {
+    try {
+      await service.requeue(jobId, attempt: attempt);
+    } catch (e, st) {
+      _log('job $jobId not put back in line after attempt $attempt: $e\n$st');
+    }
   }
 
   TkCmsJobQueueDef? _queueDef(String queueId) {

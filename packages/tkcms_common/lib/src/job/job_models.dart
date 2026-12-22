@@ -2,7 +2,7 @@ import 'package:tkcms_common/tkcms_firestore.dart';
 
 /// The status of a job, stored by its `name`.
 enum TkCmsJobStatus {
-  /// Waiting for a free slot.
+  /// Waiting for a free slot, or for the retry of an attempt that threw.
   queued,
 
   /// Being run.
@@ -129,7 +129,8 @@ class TkCmsFsJobQueueState extends CvFirestoreDocumentBase {
   /// How many jobs run at the same time.
   final concurrency = CvField<int>('concurrency');
 
-  /// The ids of the waiting jobs, oldest first.
+  /// The ids of the waiting jobs, in line: the oldest first, a job waiting
+  /// for its retry after the ones it found there.
   final waiting = CvListField<String>('waiting');
 
   /// The running jobs: job id to the server time it started.
