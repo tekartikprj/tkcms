@@ -106,6 +106,9 @@ class TkCmsEntityAccessSetupApp<T extends TkCmsFsEntity> {
             userUid = createdUser.uid;
           } else {
             userUid = foundUser.uid;
+            if (foundUser.unverifiedEmailWarning case var warning?) {
+              stderr.writeln(warning);
+            }
           }
         }
         await entityAccess.setEntityUserAccess(

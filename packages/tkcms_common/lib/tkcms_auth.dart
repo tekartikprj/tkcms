@@ -20,6 +20,7 @@ export 'src/auth/roles.dart'
         tkCmsUserAccessRoleAdmin,
         tkCmsUserAccessRoleUser,
         tkCmsUserAccessRoleSuperAdmin;
+export 'src/auth/user_record.dart' show TkCmsUserRecordExt;
 export 'src/bloc/fb_identity_bloc.dart'
     show
         TkCmsFbIdentityServiceAccount,
