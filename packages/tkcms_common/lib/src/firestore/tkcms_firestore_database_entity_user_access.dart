@@ -1247,6 +1247,9 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
   // Admin only, 1 day ago
   /// Purge all deleted entities, [beforePurge] called for each one, see
   /// [purgeEntity].
+  ///
+  /// One that fails does not stop the others: it is printed with its id, left
+  /// to the next purge, and the first error is thrown once all are done.
   Future<void> purgeDeletedEntities({
     TkCmsEntityPurgeCallback? beforePurge,
   }) async {
@@ -1254,18 +1257,34 @@ class TkCmsFirestoreDatabaseServiceEntityAccess<TFsEntity extends TkCmsFsEntity>
     var now = Timestamp.fromMillisecondsSinceEpoch(
       Timestamp.now().millisecondsSinceEpoch - 1000 * 60 * 60 * 24,
     );
+    // Each one is tried once: the ones that failed are still found.
+    var triedIds = <String>{};
+    (Object, StackTrace)? firstError;
     while (true) {
       var query = _entityCollection.query().where(
         tkCmsFsEntityModel.deletedTimestamp.name,
         isLessThan: now,
       );
-      var entities = await query.get(firestore);
-      if (entities.isEmpty) {
+      var entityIds = [
+        for (var entity in await query.get(firestore))
+          if (triedIds.add(entity.id)) entity.id,
+      ];
+      if (entityIds.isEmpty) {
         break;
       }
-      for (var entity in entities) {
-        await purgeEntity(entity.id, beforePurge: beforePurge);
+      for (var entityId in entityIds) {
+        try {
+          await purgeEntity(entityId, beforePurge: beforePurge);
+        } catch (e, st) {
+          // The id is for the log only: the cron answers any caller.
+          // ignore: avoid_print
+          print('purge ${_info.id}/$entityId error $e');
+          firstError ??= (e, st);
+        }
       }
+    }
+    if (firstError case (var error, var stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
     }
   }
 

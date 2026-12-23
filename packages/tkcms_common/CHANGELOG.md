@@ -1,5 +1,7 @@
 ## Unreleased
 
+- `purgeDeletedEntities`: an entity that fails to be purged no longer stops
+  the others, the first error is thrown once all are done.
 - Api command declaration model (`ApiCommandDef`, `ApiCommandAccess`,
   `ApiCommandCatalogProvider`) and the cv json schema `tkCmsCvModelJsonSchema`.
 - The command catalog (`tkCmsApiCommandCatalog`, `tkCmsApiCommandCatalogHash`):

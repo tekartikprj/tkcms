@@ -397,6 +397,56 @@ void main() {
     expect((await db.fsEntityRef(recent).get(firestore)).exists, isTrue);
   });
 
+  test('purge: one that fails does not stop the others', () async {
+    /// An entity deleted at [ms], the oldest purged first.
+    Future<String> createDeleted(String name, int ms) async {
+      var id = await db.createEntity(
+        userId: 'user1',
+        entity: TestFsEntity()..name.v = name,
+      );
+      await db.rootMarkAsDeleted(id);
+      await db.fsEntityRef(id).raw(firestore).update({
+        tkCmsFsEntityModel.deletedTimestamp.name:
+            Timestamp.fromMillisecondsSinceEpoch(ms),
+      });
+      return id;
+    }
+
+    Future<bool> exists(String id) async =>
+        (await db.fsEntityRef(id).get(firestore)).exists;
+
+    var failing1 = await createDeleted('failing1', 1000);
+    var ok1 = await createDeleted('ok1', 2000);
+    var failing2 = await createDeleted('failing2', 3000);
+    var ok2 = await createDeleted('ok2', 4000);
+    var tried = <String>[];
+    Future<void> beforePurge(String entityId) async {
+      tried.add(entityId);
+      if (entityId == failing1) {
+        throw StateError('first');
+      }
+      if (entityId == failing2) {
+        throw ArgumentError('second');
+      }
+    }
+
+    // The first error, once all are done, each one tried once.
+    await expectLater(
+      db.purgeDeletedEntities(beforePurge: beforePurge),
+      throwsStateError,
+    );
+    expect(tried, unorderedEquals([failing1, ok1, failing2, ok2]));
+    expect(await exists(failing1), isTrue);
+    expect(await exists(ok1), isFalse);
+    expect(await exists(failing2), isTrue);
+    expect(await exists(ok2), isFalse);
+
+    // The next purge does the ones left.
+    await db.purgeDeletedEntities();
+    expect(await exists(failing1), isFalse);
+    expect(await exists(failing2), isFalse);
+  });
+
   test('the account of a member is kept in its access', () async {
     Future<(String?, String?)> accountOf(String entityId, String userId) async {
       var access = await db
